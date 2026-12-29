@@ -1,15 +1,27 @@
-/* FlyStream TV (tizenbrew-flystream) v2.1.0
+/* FlyStream TV (tizenbrew-flystream) v2.1.1
  * Target: https://flystream.net | TizenBrew packageType: mods
  * Compatibility: ES2019 / Samsung Tizen 6.5 (Chromium 85+)
- * Built: 2026-12-29T19:36:01.634Z
+ * Built: 2026-12-29T19:49:02.853Z
  */
 (function () {
 'use strict';
-/* FlyStream TV v2.1.0 - Warm Matte Editorial 10-Foot 4K Cinema UI
+/* FlyStream TV v2.1.1 - Warm Matte Editorial 10-Foot 4K Cinema UI
  * Strict ES5 (Acorn ecmaVersion: 5 verified). Chrome-85-safe CSS only.
  * Zero emojis, zero neon glows, real TurnstileReverify() handshake, 3-layer fallback.
  */
 
+if (window.top !== window) {
+  return;
+}
+(function () {
+  var h = String((window.location && window.location.hostname) || '').toLowerCase();
+  if (h && !/(?:^|\.)flystream\.net$/i.test(h) && h !== '127.0.0.1' && h !== 'localhost') {
+    window.__FLYSTREAM_TV_SKIPPED_HOST__ = h;
+  }
+})();
+if (window.__FLYSTREAM_TV_SKIPPED_HOST__) {
+  return;
+}
 if (window.__FLYSTREAM_TV_LOADED__) {
   return;
 }
@@ -307,18 +319,32 @@ var app = {
   lastError: '',
   reverifyPromise: null,
   domObserver: null,
+  domObserverTimer: null,
+  turnstileObserver: null,
+  turnstileActive: false,
+  categoryTimers: {},
+  detailRequestId: 0,
+  seasonRequestId: 0,
+  sweepTimer: null,
   recoveryTimer: null,
   blockedPopups: 0,
   removedOverlays: 0,
   voiceRec: null,
   player: {
     active: false,
+    sessionToken: 0,
     item: null,
     season: null,
     episode: null,
     episodes: [],
     streams: [],
     streamIndex: 0,
+    failedStreams: {},
+    loadingStream: false,
+    errorActive: false,
+    errorMessage: '',
+    videoMetaHandler: null,
+    videoErrorHandler: null,
     subtitles: [],
     activeSubId: 'off',
     audioTracks: [],
@@ -531,14 +557,92 @@ function showToast(text, ms) {
   } catch (e) {}
 }
 
+function hasTurnstileToken(tc) {
+  if (!tc || !tc.querySelector) return false;
+  var inp = tc.querySelector('input[name="cf-turnstile-response"]');
+  return !!(inp && String(inp.value || '').trim().length > 10);
+}
+
+function hasTurnstileWidget(tc) {
+  if (!tc || !tc.querySelector) return false;
+  if (hasTurnstileToken(tc)) return false;
+  if (tc.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) return true;
+  if (tc.classList && tc.classList.contains('fs-tv-turnstile-live')) return false;
+  try {
+    var r = tc.getBoundingClientRect();
+    var st = window.getComputedStyle(tc);
+    if (r.width > 40 && r.height > 40 && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) > 0.1) {
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
+function retryAfterTurnstile() {
+  if (app.player.active && (!app.player.streams.length || app.player.errorActive)) {
+    startPlayback(app.player.item, app.player.season, app.player.episode, app.player.pendingSeek);
+  } else if (!app.homeShelves.length) {
+    loadHomeData(true);
+  } else if (app.view === 'movies' && !app.movieShelves.length) {
+    loadMoviesData();
+  } else if (app.view === 'tv' && !app.tvShelves.length) {
+    loadTvData();
+  }
+}
+
 function setTurnstileVisible(visible) {
   var tc = document.getElementById('turnstile-container');
-  if (!tc) return;
+  var banner = getEl('fs-tv-turnstile-banner');
+  app.turnstileActive = !!visible;
   if (visible) {
-    tc.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2147483620;background:#1C1B18;border:1px solid #D9A441;padding:24px;border-radius:4px;opacity:1;pointer-events:auto;';
+    if (tc) {
+      tc.classList.add('fs-tv-turnstile-live');
+      tc.removeAttribute('aria-hidden');
+      tc.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2147483647;width:auto;height:auto;min-width:340px;min-height:90px;overflow:visible;background:#1C1B18;border:2px solid #D9A441;padding:24px;border-radius:4px;opacity:1;pointer-events:auto;';
+    }
+    if (!banner && document.body) {
+      banner = el('div', 'fs-tv-turnstile-banner');
+      banner.id = 'fs-tv-turnstile-banner';
+      var tWrap = el('div', 'fs-tv-turnstile-text');
+      tWrap.appendChild(el('div', 'fs-tv-turnstile-eyebrow', 'BROWSER CHECK'));
+      tWrap.appendChild(el('div', '', 'Verify browser check with remote cursor / OK'));
+      banner.appendChild(tWrap);
+      var retryBtn = makeButton('fs-tv-btn fs-tv-btn-primary', 'refresh', 'Retry Now', function () {
+        setTurnstileVisible(false);
+        retryAfterTurnstile();
+      });
+      retryBtn.style.marginRight = '0';
+      banner.appendChild(retryBtn);
+      document.body.appendChild(banner);
+    }
   } else {
-    tc.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none';
+    if (tc) {
+      tc.classList.remove('fs-tv-turnstile-live');
+      tc.setAttribute('aria-hidden', 'true');
+      tc.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none';
+    }
+    if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+    if (app.booted && !app.player.active) focusDefault();
   }
+}
+
+function watchTurnstileContainer() {
+  var tc = document.getElementById('turnstile-container');
+  if (!tc || !window.MutationObserver) return;
+  if (app.turnstileObserver) return;
+  function evaluateTurnstile() {
+    if (hasTurnstileWidget(tc)) {
+      if (!app.turnstileActive) setTurnstileVisible(true);
+    } else if (app.turnstileActive && !app.reverifyPromise) {
+      if (hasTurnstileToken(tc) || !tc.querySelector('.cf-turnstile, iframe[src*="challenges.cloudflare.com"]')) {
+        setTurnstileVisible(false);
+        retryAfterTurnstile();
+      }
+    }
+  }
+  app.turnstileObserver = new MutationObserver(evaluateTurnstile);
+  app.turnstileObserver.observe(tc, { attributes: true, childList: true, subtree: true });
+  evaluateTurnstile();
 }
 
 function runTurnstileReverify() {
@@ -554,12 +658,12 @@ function runTurnstileReverify() {
   app.reverifyPromise = Promise.resolve().then(function () {
     return window.TurnstileReverify();
   }).then(function (ok) {
-    setTurnstileVisible(false);
     app.reverifyPromise = null;
+    setTurnstileVisible(false);
     return !!ok;
   }).catch(function () {
-    setTurnstileVisible(false);
     app.reverifyPromise = null;
+    setTurnstileVisible(false);
     return false;
   });
   return app.reverifyPromise;
@@ -575,7 +679,7 @@ function rawFetchJson(url, timeoutMs) {
   }
   var opts = {
     method: 'GET',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: { 'Accept': 'application/json' }
   };
   if (ctrl) opts.signal = ctrl.signal;
@@ -585,8 +689,14 @@ function rawFetchJson(url, timeoutMs) {
     if (!res.ok) {
       return { ok: false, status: res.status, data: null, error: 'HTTP ' + res.status };
     }
+    var ct = String((res.headers && typeof res.headers.get === 'function' && res.headers.get('content-type')) || '').toLowerCase();
+    if (ct.indexOf('text/html') !== -1) {
+      return { ok: false, status: 403, data: null, error: 'HTML challenge response' };
+    }
     return res.json().then(function (data) {
       return { ok: true, status: res.status, data: data, error: '' };
+    }).catch(function () {
+      return { ok: false, status: res.status || 0, data: null, error: 'Invalid JSON response' };
     });
   }).catch(function (err) {
     if (timer) clearTimeout(timer);
@@ -675,12 +785,20 @@ function registerTizenKeys() {
   try {
     if (window.tizen && window.tizen.tvinputdevice) {
       var dev = window.tizen.tvinputdevice;
-      if (typeof dev.registerKeyBatch === 'function') {
-        dev.registerKeyBatch(TIZEN_KEYS, function () {}, function () {});
-      } else if (typeof dev.registerKey === 'function') {
+      function registerIndividually() {
+        if (typeof dev.registerKey !== 'function') return;
         for (var i = 0; i < TIZEN_KEYS.length; i++) {
-          try { dev.registerKey(TIZEN_KEYS[i]); } catch (e) {}
+          try { dev.registerKey(TIZEN_KEYS[i]); } catch (eKey) {}
         }
+      }
+      if (typeof dev.registerKeyBatch === 'function') {
+        try {
+          dev.registerKeyBatch(TIZEN_KEYS, function () {}, registerIndividually);
+        } catch (eBatch) {
+          registerIndividually();
+        }
+      } else {
+        registerIndividually();
       }
     }
   } catch (e2) {}
@@ -844,7 +962,14 @@ function injectStyles() {
     '.fs-tv-toast { position: fixed; left: 50%; bottom: 48px; transform: translateX(-50%); background: #1C1B18; color: #F2EDE4; border: 1px solid #D9A441; border-radius: 4px; padding: 12px 26px; font-size: 19px; font-weight: 600; z-index: 2147483640; pointer-events: none; opacity: 0; transition: opacity 160ms ease; white-space: nowrap; }',
     '.fs-tv-toast.is-player-toast { bottom: 132px; }',
     '.fs-tv-toast.is-visible { opacity: 1; }',
-    '.fs-tv-native-return { position: fixed; top: 18px; right: 24px; z-index: 2147483635; background: #D9A441; color: #121210; border: 1px solid #F2EDE4; border-radius: 4px; padding: 10px 18px; font-size: 16px; font-weight: 700; cursor: pointer; }'
+    '.fs-tv-native-return { position: fixed; top: 18px; right: 24px; z-index: 2147483635; background: #D9A441; color: #121210; border: 1px solid #F2EDE4; border-radius: 4px; padding: 10px 18px; font-size: 16px; font-weight: 700; cursor: pointer; }',
+    '.fs-tv-turnstile-banner { position: fixed; top: 36px; left: 50%; transform: translateX(-50%); z-index: 2147483646; background: #1C1B18; border: 1px solid #D9A441; border-radius: 4px; padding: 18px 28px; display: flex; flex-direction: row; align-items: center; color: #F2EDE4; }',
+    '.fs-tv-turnstile-text { font-size: 19px; font-weight: 600; margin-right: 20px; }',
+    '.fs-tv-turnstile-eyebrow { font-family: Consolas, "Courier New", monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #D9A441; margin-bottom: 4px; }',
+    '#turnstile-container.fs-tv-turnstile-live { position: fixed !important; top: 50% !important; left: 50% !important; transform: translate(-50%, -50%) !important; z-index: 2147483647 !important; width: auto !important; height: auto !important; min-width: 340px !important; min-height: 90px !important; overflow: visible !important; opacity: 1 !important; pointer-events: auto !important; background: #1C1B18 !important; border: 2px solid #D9A441 !important; border-radius: 4px !important; padding: 24px !important; }',
+    '#turnstile-container.fs-tv-turnstile-live .cf-turnstile, #turnstile-container.fs-tv-turnstile-live iframe { pointer-events: auto !important; position: relative !important; z-index: 2147483647 !important; }',
+    '.fs-tv-player-status { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 2147483550; background: #1C1B18; border: 1px solid rgba(242,237,228,0.18); border-radius: 4px; padding: 36px 44px; min-width: 520px; max-width: 720px; text-align: left; }',
+    '.fs-tv-player-status.is-hidden { display: none !important; }'
   ].join('\n');
 
   var style = document.createElement('style');
@@ -948,6 +1073,8 @@ function makePosterCard(item, opts) {
     var img = el('img');
     img.src = src;
     img.alt = item.name || '';
+    img.setAttribute('loading', 'lazy');
+    img.setAttribute('decoding', 'async');
     img.addEventListener('error', function () {
       if (img.parentNode) {
         img.parentNode.replaceChild(el('div', 'fs-tv-card-fallback', item.name || ''), img);
@@ -1330,10 +1457,13 @@ function renderDetail() {
         card.setAttribute('data-nav', '1');
         card.setAttribute('data-ep-num', String(ep.episode_number));
         var art = el('div', 'fs-tv-ep-art');
-        var still = imgUrl(ep.still_path || item.backdropPath, 'w1280');
+        var still = imgUrl(ep.still_path || item.backdropPath, 'w500');
         if (still) {
           var im = el('img');
           im.src = still;
+          im.alt = ep.name || '';
+          im.setAttribute('loading', 'lazy');
+          im.setAttribute('decoding', 'async');
           art.appendChild(im);
         }
         art.appendChild(el('div', 'fs-tv-badge', 'E' + ep.episode_number + (ep.runtime ? ('  ' + ep.runtime + 'M') : '')));
@@ -1369,24 +1499,38 @@ function renderDetail() {
 /* ============================================================================
  * DATA LOADING (EXACT DGfZ4gpW.js ENDPOINTS + 3-LAYER FALLBACK)
  * ========================================================================== */
+function disconnectDomObserver() {
+  if (app.domObserverTimer) {
+    clearTimeout(app.domObserverTimer);
+    app.domObserverTimer = null;
+  }
+  if (app.domObserver) {
+    try { app.domObserver.disconnect(); } catch (e) {}
+    app.domObserver = null;
+  }
+}
+
 function upsertHomeShelf(title, items) {
   if (!items || !items.length) return;
   for (var i = 0; i < app.homeShelves.length; i++) {
     if (app.homeShelves[i].title === title) {
       app.homeShelves[i].items = items;
+      disconnectDomObserver();
       return;
     }
   }
   app.homeShelves.push({ title: title, items: items });
+  disconnectDomObserver();
 }
 
 function tryHarvestDomFallback() {
-  if (app.homeShelves.length) return false;
+  if (app.homeShelves.length) { disconnectDomObserver(); return false; }
   var harvested = harvestDomTitles();
   if (harvested.length) {
     app.heroItem = harvested[0];
     app.homeShelves = [{ title: 'Featured on FlyStream', items: harvested }];
     app.loadingState = 'fallback';
+    disconnectDomObserver();
     if (app.view === 'home') renderHome();
     return true;
   }
@@ -1459,6 +1603,10 @@ function loadHomeData(isRetry) {
 
 function loadCategoryFeeds(feeds, targetProp, viewName, kicker) {
   if (app[targetProp].length) { renderCategory(app[targetProp], kicker); return; }
+  if (app.categoryTimers[viewName]) {
+    clearTimeout(app.categoryTimers[viewName]);
+    app.categoryTimers[viewName] = null;
+  }
   app[targetProp] = [];
   var loaded = 0;
   for (var i = 0; i < feeds.length; i++) {
@@ -1468,6 +1616,10 @@ function loadCategoryFeeds(feeds, targetProp, viewName, kicker) {
           var items = mapTitles(res.data, f.type);
           if (items.length) {
             loaded += 1;
+            if (app.categoryTimers[viewName]) {
+              clearTimeout(app.categoryTimers[viewName]);
+              app.categoryTimers[viewName] = null;
+            }
             app[targetProp].push({ title: f.title, items: items });
             if (app.view === viewName) renderCategory(app[targetProp], kicker);
           }
@@ -1475,7 +1627,8 @@ function loadCategoryFeeds(feeds, targetProp, viewName, kicker) {
       });
     })(feeds[i]);
   }
-  setTimeout(function () {
+  app.categoryTimers[viewName] = setTimeout(function () {
+    app.categoryTimers[viewName] = null;
     if (!loaded && app.view === viewName) {
       app.loadingState = 'error';
       renderCategory([], kicker);
@@ -1499,6 +1652,8 @@ function loadTvData() {
 }
 
 function openDetail(mediaType, id, stubItem) {
+  app.detailRequestId += 1;
+  var reqId = app.detailRequestId;
   app.viewStack.push(app.view);
   app.view = 'detail';
   updateNavActive();
@@ -1514,6 +1669,7 @@ function openDetail(mediaType, id, stubItem) {
     language: 'en-US',
     append_to_response: 'external_ids,recommendations'
   }, true).then(function (res) {
+    if (reqId !== app.detailRequestId || app.view !== 'detail') return;
     if (!res.ok || !res.data) return;
     var raw = res.data;
     var item = titleFrom(raw, mediaType) || app.detail.item;
@@ -1540,8 +1696,11 @@ function openDetail(mediaType, id, stubItem) {
 }
 
 function loadSeasonEpisodes(tvId, seasonNum) {
+  app.seasonRequestId += 1;
+  var reqId = app.seasonRequestId;
   app.detailSeasonNum = seasonNum;
   apiFetch('/api/tmdb/tv/' + tvId + '/season/' + seasonNum, { language: 'en-US' }, true).then(function (res) {
+    if (reqId !== app.seasonRequestId) return;
     app.detailEpisodes = (res.ok && res.data && Array.isArray(res.data.episodes)) ? res.data.episodes : [];
     if (app.view === 'detail') {
       renderDetail();
@@ -1566,11 +1725,81 @@ function navigateTo(view, clearStack) {
 /* ============================================================================
  * MODULE E: 4K UHD / FLYPASS / MULTI-AUDIO / SUBTITLE TV PLAYER
  * ========================================================================== */
+function setPlayerStatus(mode, title, detail) {
+  var p = app.player;
+  var box = getEl('fs-tv-player-status');
+  if (!box) return;
+  if (mode === 'hidden') {
+    p.errorActive = false;
+    p.loadingStream = false;
+    p.errorMessage = '';
+    box.classList.add('is-hidden');
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = '';
+  box.classList.remove('is-hidden');
+  var isErr = mode === 'error';
+  p.errorActive = isErr;
+  p.loadingStream = !isErr;
+  p.errorMessage = isErr ? (detail || title || 'Playback failed') : '';
+  box.appendChild(el('div', 'fs-tv-eyebrow', isErr ? 'PLAYBACK ERROR' : 'RESOLVING STREAM'));
+  box.appendChild(el('h2', 'fs-tv-state-title', title || (isErr ? 'Stream unavailable' : 'Loading...')));
+  if (detail) box.appendChild(el('p', 'fs-tv-state-desc', detail));
+  var acts = el('div', 'fs-tv-actions');
+  var firstBtn = null;
+  if (isErr) {
+    var curT = (p.video && isFinite(p.video.currentTime) && p.video.currentTime > 1) ? p.video.currentTime : p.pendingSeek;
+    var retryBtn = makeButton('fs-tv-btn fs-tv-btn-primary', 'refresh', 'Retry Stream', function () {
+      startPlayback(p.item, p.season, p.episode, curT);
+    });
+    acts.appendChild(retryBtn);
+    firstBtn = retryBtn;
+    if (p.streams.length > 1) {
+      acts.appendChild(makeButton('fs-tv-btn fs-tv-btn-secondary', 'settings', 'Switch Server', function () {
+        setPlayerStatus('hidden');
+        openSettingsDrawer();
+      }));
+    }
+  }
+  var backBtn = makeButton('fs-tv-btn fs-tv-btn-secondary', 'external', 'Back to Details', closePlayer);
+  acts.appendChild(backBtn);
+  if (!firstBtn) firstBtn = backBtn;
+  box.appendChild(acts);
+  setFocus(firstBtn, { noScroll: true });
+}
+
+function handleStreamFailure(idx, reason) {
+  var p = app.player;
+  if (!p.active) return;
+  p.failedStreams[idx] = true;
+  var nextIdx = -1;
+  for (var i = 0; i < p.streams.length; i++) {
+    if (!p.failedStreams[i]) { nextIdx = i; break; }
+  }
+  if (nextIdx >= 0) {
+    var curT = (p.video && isFinite(p.video.currentTime) && p.video.currentTime > 1) ? p.video.currentTime : p.pendingSeek;
+    showToast('Switching to ' + streamLabel(p.streams[nextIdx]) + '...', 2200);
+    loadStreamIndex(nextIdx, curT);
+    return;
+  }
+  destroyPlayerEngine();
+  setPlayerStatus('error', 'Unable to play stream', reason || 'All available stream servers failed.');
+}
+
 function destroyPlayerEngine() {
   var p = app.player;
   if (p.hls) { try { p.hls.destroy(); } catch (e) {} p.hls = null; }
   if (p.video) {
     try {
+      if (p.videoMetaHandler) {
+        p.video.removeEventListener('loadedmetadata', p.videoMetaHandler);
+        p.videoMetaHandler = null;
+      }
+      if (p.videoErrorHandler) {
+        p.video.removeEventListener('error', p.videoErrorHandler);
+        p.videoErrorHandler = null;
+      }
       p.video.pause();
       var tracks = p.video.querySelectorAll('track');
       for (var i = 0; i < tracks.length; i++) tracks[i].parentNode.removeChild(tracks[i]);
@@ -1582,6 +1811,7 @@ function destroyPlayerEngine() {
 
 function closePlayer() {
   var p = app.player;
+  p.sessionToken += 1;
   if (p.video && p.item) saveContinueProgress(p.item, p.season, p.episode, p.video.currentTime, p.video.duration);
   if (p.saveTimer) { clearInterval(p.saveTimer); p.saveTimer = null; }
   if (p.osdTimer) { clearTimeout(p.osdTimer); p.osdTimer = null; }
@@ -1591,6 +1821,7 @@ function closePlayer() {
   var dr = getEl('fs-tv-drawer');
   if (dr && dr.parentNode) dr.parentNode.removeChild(dr);
   p.active = false; p.drawerOpen = false; p.osdVisible = false; p.video = null;
+  p.failedStreams = {}; p.errorActive = false; p.loadingStream = false; p.errorMessage = '';
 
   app.view = app.viewStack.length ? app.viewStack.pop() : 'home';
   updateNavActive();
@@ -1603,17 +1834,22 @@ function startPlayback(item, season, episode, resumeSec) {
   if (!item) return;
   if (!app.player.active) app.viewStack.push(app.view);
   var p = app.player;
+  p.sessionToken += 1;
+  var tok = p.sessionToken;
   p.active = true; p.item = item;
   p.season = item.mediaType === 'tv' ? (season || 1) : null;
   p.episode = item.mediaType === 'tv' ? (episode || 1) : null;
   p.episodes = app.detailEpisodes ? app.detailEpisodes.slice() : [];
-  p.streams = []; p.streamIndex = 0; p.subtitles = []; p.activeSubId = 'off';
+  p.streams = []; p.streamIndex = 0; p.failedStreams = {};
+  p.errorActive = false; p.loadingStream = true; p.errorMessage = '';
+  p.subtitles = []; p.activeSubId = 'off';
   p.audioTracks = []; p.activeAudioIndex = 0; p.qualityChoice = 'auto'; p.activeQualityLabel = 'Auto';
   p.drawerOpen = false; p.pendingSeek = Number(resumeSec) || 0;
   app.view = 'player';
 
   renderPlayerShell();
   showOsd(true);
+  setPlayerStatus('loading', item.name || 'Loading', 'Finding best 4K / FlyPass source...');
 
   var params = {
     type: item.mediaType === 'tv' ? 'tv' : 'movie',
@@ -1623,10 +1859,20 @@ function startPlayback(item, season, episode, resumeSec) {
   if (item.mediaType === 'tv') { params.season = p.season; params.episode = p.episode; }
 
   apiFetch('/api/playback-search', params, true).then(function (res) {
-    if (!res.ok || !res.data) { showToast('Stream unavailable (' + res.error + ')', 3000); return; }
-    var raw = Array.isArray(res.data.streams) ? res.data.streams : [];
-    p.streams = raw.filter(function (s) { return s && s.url; });
-    if (!p.streams.length) { showToast('No playable streams returned', 3000); return; }
+    if (!p.active || p.sessionToken !== tok) return;
+    if (!res.ok || !res.data) {
+      setPlayerStatus('error', 'Stream unavailable', res.error || 'FlyStream did not return playback data.');
+      return;
+    }
+    var raw = [];
+    if (Array.isArray(res.data.streams)) raw = res.data.streams;
+    else if (Array.isArray(res.data.sources)) raw = res.data.sources;
+    else if (res.data.url && typeof res.data.url === 'string') raw = [res.data];
+    p.streams = raw.filter(function (s) { return s && typeof s.url === 'string' && s.url.trim().length > 0; });
+    if (!p.streams.length) {
+      setPlayerStatus('error', 'Stream unavailable', 'No playable streams were returned for this title.');
+      return;
+    }
     loadStreamIndex(0, p.pendingSeek);
 
     apiFetch('/api/subtitles', {
@@ -1634,12 +1880,13 @@ function startPlayback(item, season, episode, resumeSec) {
       imdb: (app.detail && app.detail.imdbId) || '',
       season: p.season || '', episode: p.episode || ''
     }, false).then(function (sr) {
+      if (!p.active || p.sessionToken !== tok) return;
       if (!sr.ok || !sr.data) return;
       var list = [];
-      var arr = Array.isArray(sr.data.subtitles) ? sr.data.subtitles : [];
+      var arr = Array.isArray(sr.data.subtitles) ? sr.data.subtitles : (Array.isArray(sr.data.tracks) ? sr.data.tracks : []);
       for (var i = 0; i < arr.length; i++) {
         var s = arr[i];
-        var fid = s.fileId || s.file_id;
+        var fid = s && (s.fileId || s.file_id);
         if (!fid) continue;
         var lang = String(s.language || 'und').toLowerCase();
         list.push({ id: String(fid), lang: lang, label: s.languageName || s.label || lang.toUpperCase(), url: '/api/subtitles/vtt' + qs({ file_id: fid, lang: lang }) });
@@ -1671,8 +1918,10 @@ function loadStreamIndex(idx, seekTo) {
   var p = app.player;
   var st = p.streams[idx];
   if (!st || !p.video) return;
+  var tok = p.sessionToken;
   p.streamIndex = idx;
   destroyPlayerEngine();
+  setPlayerStatus('loading', p.item ? p.item.name : 'Loading', 'Connecting to ' + streamLabel(st) + '...');
 
   var absUrl = st.url.indexOf('http') === 0 ? st.url : (ORIGIN + st.url);
   var isHls = !!st.isHls || /\.m3u8|\/(?:hls|source-hls|edge-hls|flypass-hls)\//i.test(absUrl);
@@ -1680,12 +1929,20 @@ function loadStreamIndex(idx, seekTo) {
   else if (st.quality) p.activeQualityLabel = String(st.quality).toUpperCase();
   updatePlayerBadges();
 
+  p.videoErrorHandler = function () {
+    if (!p.active || p.sessionToken !== tok) return;
+    handleStreamFailure(idx, 'Video decode or network error');
+  };
+  p.video.addEventListener('error', p.videoErrorHandler);
+
   if (isHls && window.Hls && typeof window.Hls.isSupported === 'function' && window.Hls.isSupported()) {
     var hls = new window.Hls({ capLevelToPlayerSize: false, maxBufferLength: 30, enableWorker: true });
     p.hls = hls;
     hls.loadSource(absUrl);
     hls.attachMedia(p.video);
     hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
+      if (!p.active || p.sessionToken !== tok) return;
+      setPlayerStatus('hidden');
       if (seekTo && seekTo > 1) { try { p.video.currentTime = seekTo; } catch (eS) {} }
       if (hls.audioTracks && hls.audioTracks.length) p.audioTracks = hls.audioTracks.slice();
       var pr = p.video.play();
@@ -1693,21 +1950,36 @@ function loadStreamIndex(idx, seekTo) {
       applyQualityChoice(p.qualityChoice);
     });
     hls.on(window.Hls.Events.LEVEL_SWITCHED, function (_, data) {
-      if (hls.levels && hls.levels[data.level]) {
+      if (!p.active || p.sessionToken !== tok) return;
+      if (hls.levels && data && hls.levels[data.level]) {
         var h = hls.levels[data.level].height;
         if (h >= 2000) p.activeQualityLabel = '4K UHD';
         else if (h) p.activeQualityLabel = h + 'P';
         updatePlayerBadges();
       }
     });
+    if (window.Hls.Events && window.Hls.Events.ERROR) {
+      hls.on(window.Hls.Events.ERROR, function (_, data) {
+        if (!p.active || p.sessionToken !== tok) return;
+        if (data && data.fatal) {
+          handleStreamFailure(idx, 'HLS ' + String(data.type || 'fatal') + ' error');
+        }
+      });
+    }
   } else {
     p.video.src = absUrl;
-    p.video.addEventListener('loadedmetadata', function onMeta() {
-      p.video.removeEventListener('loadedmetadata', onMeta);
+    p.videoMetaHandler = function () {
+      if (p.video && p.videoMetaHandler) {
+        p.video.removeEventListener('loadedmetadata', p.videoMetaHandler);
+        p.videoMetaHandler = null;
+      }
+      if (!p.active || p.sessionToken !== tok) return;
+      setPlayerStatus('hidden');
       if (seekTo && seekTo > 1) { try { p.video.currentTime = seekTo; } catch (eS2) {} }
       var pr2 = p.video.play();
       if (pr2 && pr2.catch) pr2.catch(function () {});
-    });
+    };
+    p.video.addEventListener('loadedmetadata', p.videoMetaHandler);
   }
 
   if (p.saveTimer) clearInterval(p.saveTimer);
@@ -1802,6 +2074,10 @@ function renderPlayerShell() {
   var caps = el('div', 'fs-tv-captions');
   caps.id = 'fs-tv-captions';
   wrap.appendChild(caps);
+
+  var pStatus = el('div', 'fs-tv-player-status is-hidden');
+  pStatus.id = 'fs-tv-player-status';
+  wrap.appendChild(pStatus);
 
   var top = el('div', 'fs-tv-osd-top');
   top.id = 'fs-tv-osd-top';
@@ -2050,8 +2326,10 @@ function setFocus(node, opts) {
 }
 
 function getScopeEl() {
+  if (app.turnstileActive && getEl('fs-tv-turnstile-banner')) return getEl('fs-tv-turnstile-banner');
   if (app.nativeMode) return document.getElementById('fs-app') || document.body;
   if (app.player.drawerOpen) return getEl('fs-tv-drawer');
+  if (app.player.active && app.player.errorActive) return getEl('fs-tv-player-status');
   if (app.player.active) return getEl('fs-tv-osd-bottom');
   return getEl(ROOT_ID);
 }
@@ -2076,12 +2354,18 @@ function getCandidates(scope) {
 function focusDefault() {
   var scope = getScopeEl();
   if (!scope) return;
-  if (app.view === 'search' && !app.nativeMode) {
+  if (app.player.active && app.player.errorActive) {
+    var errBtn = scope.querySelector('[data-nav="1"]');
+    if (errBtn) { setFocus(errBtn, { noScroll: true }); return; }
+  }
+  if (app.view === 'search' && !app.nativeMode && !app.turnstileActive) {
     var inp = getEl('fs-tv-search-input');
     if (inp) { setFocus(inp); return; }
   }
   var firstPrimary = scope.querySelector('.fs-tv-main .fs-tv-btn-primary, .fs-tv-main .fs-tv-card, .fs-tv-main .fs-tv-ep-card');
   if (firstPrimary) { setFocus(firstPrimary); return; }
+  var activeNav = scope.querySelector('.fs-tv-nav-btn.is-active');
+  if (activeNav) { setFocus(activeNav, { noScroll: true }); return; }
   var list = getCandidates(scope);
   if (list.length) setFocus(list[0]);
 }
@@ -2118,10 +2402,15 @@ function findNext(cur, dir, list) {
 }
 
 function handleBack() {
+  if (app.voiceRec && typeof app.voiceRec.abort === 'function') {
+    try { app.voiceRec.abort(); } catch (eV) {}
+    app.voiceRec = null;
+  }
   if (document.activeElement && document.activeElement.tagName === 'INPUT') {
     document.activeElement.blur();
     return;
   }
+  if (app.turnstileActive) { setTurnstileVisible(false); return; }
   if (app.nativeMode) { toggleNativeSiteView(false); return; }
   if (app.player.drawerOpen) { closeSettingsDrawer(); return; }
   if (app.player.active) { closePlayer(); return; }
@@ -2179,8 +2468,22 @@ function onKeyDown(e) {
     if (code === 40 || key === 'ArrowDown') {
       e.preventDefault(); e.stopPropagation();
       document.activeElement.blur();
-      var firstRes = document.querySelector('#fs-tv-search-results .fs-tv-card');
+      var firstRes = document.querySelector('#fs-tv-search-results .fs-tv-card') || getEl('fs-tv-search-voice-btn');
       if (firstRes) setFocus(firstRes);
+    } else if (code === 38 || key === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      document.activeElement.blur();
+      var sNav = document.querySelector('.fs-tv-nav-btn[data-view="search"]') || document.querySelector('.fs-tv-nav-btn');
+      if (sNav) setFocus(sNav, { noScroll: true });
+    } else if (code === 13 || key === 'Enter') {
+      e.preventDefault(); e.stopPropagation();
+      if (app.searchTimer) { clearTimeout(app.searchTimer); app.searchTimer = null; }
+      var qVal = String(document.activeElement.value || '');
+      app.searchQuery = qVal;
+      runSearch(qVal);
+      document.activeElement.blur();
+      var firstHit = document.querySelector('#fs-tv-search-results .fs-tv-card') || getEl('fs-tv-search-voice-btn');
+      if (firstHit) setFocus(firstHit);
     }
     return;
   }
@@ -2195,7 +2498,7 @@ function onKeyDown(e) {
 
   e.preventDefault(); e.stopPropagation();
 
-  if (app.player.active && !app.player.drawerOpen && !app.player.osdVisible) {
+  if (app.player.active && !app.player.drawerOpen && !app.player.errorActive && !app.player.osdVisible) {
     if (dir === 'left') { seekBy(-10); return; }
     if (dir === 'right') { seekBy(10); return; }
     if (isEnter) { togglePlayPause(); return; }
@@ -2203,7 +2506,7 @@ function onKeyDown(e) {
     return;
   }
 
-  if (app.player.active && !app.player.drawerOpen) showOsd(false);
+  if (app.player.active && !app.player.drawerOpen && !app.player.errorActive) showOsd(false);
 
   if (isEnter) {
     if (!app.focused) { focusDefault(); return; }
@@ -2217,6 +2520,13 @@ function onKeyDown(e) {
   if (!list.length) return;
   if (!app.focused || !scope.contains(app.focused)) { setFocus(list[0]); return; }
   var next = findNext(app.focused, dir, list);
+  if (!next && !app.player.active && !app.nativeMode && !app.turnstileActive) {
+    if (dir === 'up' && app.focused.closest && app.focused.closest('#fs-tv-main')) {
+      next = document.querySelector('.fs-tv-nav-btn.is-active') || document.querySelector('.fs-tv-nav-btn');
+    } else if (dir === 'down' && app.focused.closest && app.focused.closest('.fs-tv-nav')) {
+      next = document.querySelector('#fs-tv-main [data-nav="1"]');
+    }
+  }
   if (next) setFocus(next);
 }
 
@@ -2238,18 +2548,23 @@ function boot() {
   updateNavActive();
   renderHome();
 
-  /* Layer 2: Watch #fs-app for hydrated poster cards if /api/tmdb returns 403 */
+  /* Layer 2: Watch #fs-app (debounced 200ms) for hydrated poster cards if /api/tmdb returns 403 */
   var hostApp = document.getElementById('fs-app');
   if (hostApp && window.MutationObserver) {
     app.domObserver = new MutationObserver(function () {
-      if (!app.homeShelves.length) {
-        tryHarvestDomFallback();
-      }
+      if (app.homeShelves.length) { disconnectDomObserver(); return; }
+      if (app.domObserverTimer) return;
+      app.domObserverTimer = setTimeout(function () {
+        app.domObserverTimer = null;
+        if (!app.homeShelves.length) tryHarvestDomFallback();
+        else disconnectDomObserver();
+      }, 200);
     });
     app.domObserver.observe(hostApp, { childList: true, subtree: true });
   }
 
-  setInterval(sweepClickjackOverlays, 3000);
+  watchTurnstileContainer();
+  app.sweepTimer = setInterval(sweepClickjackOverlays, 3000);
   loadHomeData(false);
 }
 
@@ -2262,13 +2577,14 @@ function waitForReady() {
 }
 
 window.__FLYSTREAM_TV__ = {
-  version: '2.1.0',
+  version: '2.1.1',
   isChallenge: isBotChallenge,
   getState: function () {
     return {
-      version: '2.1.0',
+      version: '2.1.1',
       booted: app.booted,
       nativeMode: app.nativeMode,
+      turnstileActive: app.turnstileActive,
       view: app.view,
       loadingState: app.loadingState,
       lastHttpStatus: app.lastHttpStatus,
@@ -2286,6 +2602,9 @@ window.__FLYSTREAM_TV__ = {
       active: app.player.active,
       drawerOpen: app.player.drawerOpen,
       osdVisible: app.player.osdVisible,
+      errorActive: app.player.errorActive,
+      errorMessage: app.player.errorMessage,
+      failedCount: Object.keys(app.player.failedStreams).length,
       qualityChoice: app.player.qualityChoice,
       activeQualityLabel: app.player.activeQualityLabel,
       streamIndex: app.player.streamIndex,
