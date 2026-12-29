@@ -1,20 +1,308 @@
-/* FlyStream TV (tizenbrew-flystream) v1.0.0
+/* FlyStream TV (tizenbrew-flystream) v1.1.0
  * Target: https://flystream.net | TizenBrew packageType: mods
  * Compatibility: ES2019 / Samsung Tizen 6.5 (Chromium 85+)
- * Built: 2026-12-29T06:46:30.634Z
+ * Built: 2026-12-29T07:22:40.239Z
  */
 (function () {
 'use strict';
-/* FlyStream TV Spatial Navigation, Player UX & Popup Shield (ES2019 / Tizen 6.5) */
+/* FlyStream TV v1.1.0 - Strict ES5 for Samsung Tizen 6.5 (Chromium 85)
+ * Includes: ES2021-ES2024 polyfills, Anubis-safe passthrough, Diagnostic Boot Pill,
+ * Voice Search (Red key + button + SolarCell Mic IME / SpeechRecognition),
+ * 10-foot Spatial Navigation, Smart Player Controls, and Popup Shield.
+ */
 
 if (window.__FLYSTREAM_TV_LOADED__) {
   return;
 }
 window.__FLYSTREAM_TV_LOADED__ = true;
 
+/* ============================================================================
+ * 0. CHROMIUM 85 ES2021-ES2024 POLYFILLS (runs unconditionally, no DOM touch)
+ * ========================================================================== */
+(function installEsPolyfills() {
+  /* Object.hasOwn (ES2022) */
+  if (typeof Object.hasOwn !== 'function') {
+    Object.defineProperty(Object, 'hasOwn', {
+      configurable: true,
+      writable: true,
+      value: function (obj, prop) {
+        if (obj === null || obj === undefined) {
+          throw new TypeError('Cannot convert undefined or null to object');
+        }
+        return Object.prototype.hasOwnProperty.call(Object(obj), prop);
+      }
+    });
+  }
+
+  /* .at() for Array, String, and TypedArrays (ES2022) */
+  function atPolyfill(n) {
+    var len = this.length >>> 0;
+    var k = Math.trunc ? Math.trunc(Number(n)) : (Number(n) < 0 ? Math.ceil(Number(n)) : Math.floor(Number(n)));
+    if (isNaN(k)) k = 0;
+    if (k < 0) k = len + k;
+    if (k < 0 || k >= len) return undefined;
+    return this[k];
+  }
+
+  if (typeof Array.prototype.at !== 'function') {
+    Object.defineProperty(Array.prototype, 'at', { configurable: true, writable: true, value: atPolyfill });
+  }
+  if (typeof String.prototype.at !== 'function') {
+    Object.defineProperty(String.prototype, 'at', {
+      configurable: true,
+      writable: true,
+      value: function (n) {
+        var str = String(this);
+        var len = str.length;
+        var k = Math.trunc ? Math.trunc(Number(n)) : (Number(n) < 0 ? Math.ceil(Number(n)) : Math.floor(Number(n)));
+        if (isNaN(k)) k = 0;
+        if (k < 0) k = len + k;
+        if (k < 0 || k >= len) return undefined;
+        return str.charAt(k);
+      }
+    });
+  }
+
+  var typedArrayNames = [
+    'Int8Array', 'Uint8Array', 'Uint8ClampedArray',
+    'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+    'Float32Array', 'Float64Array'
+  ];
+  for (var ti = 0; ti < typedArrayNames.length; ti++) {
+    var TA = window[typedArrayNames[ti]];
+    if (TA && TA.prototype && typeof TA.prototype.at !== 'function') {
+      try {
+        Object.defineProperty(TA.prototype, 'at', { configurable: true, writable: true, value: atPolyfill });
+      } catch (eTa) { /* ignore */ }
+    }
+  }
+
+  /* String.prototype.replaceAll (ES2021) */
+  if (typeof String.prototype.replaceAll !== 'function') {
+    Object.defineProperty(String.prototype, 'replaceAll', {
+      configurable: true,
+      writable: true,
+      value: function (search, replacement) {
+        if (search instanceof RegExp) {
+          if (!search.global) {
+            throw new TypeError('String.prototype.replaceAll called with a non-global RegExp argument');
+          }
+          return String(this).replace(search, replacement);
+        }
+        var str = String(this);
+        var needle = String(search);
+        if (typeof replacement === 'function') {
+          var escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return str.replace(new RegExp(escaped, 'g'), replacement);
+        }
+        return str.split(needle).join(String(replacement));
+      }
+    });
+  }
+
+  /* Array.prototype.findLast / findLastIndex / toReversed / toSorted (ES2023) */
+  if (typeof Array.prototype.findLast !== 'function') {
+    Object.defineProperty(Array.prototype, 'findLast', {
+      configurable: true,
+      writable: true,
+      value: function (predicate, thisArg) {
+        if (typeof predicate !== 'function') throw new TypeError('predicate must be a function');
+        for (var i = (this.length >>> 0) - 1; i >= 0; i--) {
+          if (predicate.call(thisArg, this[i], i, this)) return this[i];
+        }
+        return undefined;
+      }
+    });
+  }
+  if (typeof Array.prototype.findLastIndex !== 'function') {
+    Object.defineProperty(Array.prototype, 'findLastIndex', {
+      configurable: true,
+      writable: true,
+      value: function (predicate, thisArg) {
+        if (typeof predicate !== 'function') throw new TypeError('predicate must be a function');
+        for (var i = (this.length >>> 0) - 1; i >= 0; i--) {
+          if (predicate.call(thisArg, this[i], i, this)) return i;
+        }
+        return -1;
+      }
+    });
+  }
+  if (typeof Array.prototype.toReversed !== 'function') {
+    Object.defineProperty(Array.prototype, 'toReversed', {
+      configurable: true,
+      writable: true,
+      value: function () {
+        var copy = Array.prototype.slice.call(this);
+        return copy.reverse();
+      }
+    });
+  }
+  if (typeof Array.prototype.toSorted !== 'function') {
+    Object.defineProperty(Array.prototype, 'toSorted', {
+      configurable: true,
+      writable: true,
+      value: function (compareFn) {
+        var copy = Array.prototype.slice.call(this);
+        return compareFn ? copy.sort(compareFn) : copy.sort();
+      }
+    });
+  }
+
+  /* AggregateError & Promise.any (ES2021) */
+  if (typeof window.AggregateError !== 'function') {
+    var AggregateErrorPoly = function (errors, message) {
+      var err = new Error(message || 'All promises were rejected');
+      err.name = 'AggregateError';
+      err.errors = Array.prototype.slice.call(errors || []);
+      return err;
+    };
+    AggregateErrorPoly.prototype = Object.create(Error.prototype);
+    AggregateErrorPoly.prototype.constructor = AggregateErrorPoly;
+    window.AggregateError = AggregateErrorPoly;
+  }
+
+  if (typeof Promise !== 'undefined' && typeof Promise.any !== 'function') {
+    Promise.any = function (iterable) {
+      var items = Array.prototype.slice.call(iterable || []);
+      return new Promise(function (resolve, reject) {
+        if (!items.length) {
+          reject(new window.AggregateError([], 'All promises were rejected'));
+          return;
+        }
+        var errors = new Array(items.length);
+        var remaining = items.length;
+        var resolved = false;
+        function handleItem(idx, val) {
+          Promise.resolve(val).then(function (v) {
+            if (!resolved) {
+              resolved = true;
+              resolve(v);
+            }
+          }, function (err) {
+            errors[idx] = err;
+            remaining -= 1;
+            if (remaining === 0 && !resolved) {
+              reject(new window.AggregateError(errors, 'All promises were rejected'));
+            }
+          });
+        }
+        for (var i = 0; i < items.length; i++) {
+          handleItem(i, items[i]);
+        }
+      });
+    };
+  }
+
+  /* structuredClone (ES2022 Web API) */
+  if (typeof window.structuredClone !== 'function') {
+    window.structuredClone = function (value) {
+      var seenKeys = [];
+      var seenVals = [];
+      function clone(val) {
+        if (val === null || typeof val !== 'object') return val;
+        var idx = seenKeys.indexOf(val);
+        if (idx !== -1) return seenVals[idx];
+
+        if (val instanceof Date) return new Date(val.getTime());
+        if (val instanceof RegExp) return new RegExp(val.source, val.flags);
+        if (typeof ArrayBuffer !== 'undefined' && val instanceof ArrayBuffer) {
+          return val.slice(0);
+        }
+        if (typeof ArrayBuffer !== 'undefined' && ArrayBuffer.isView && ArrayBuffer.isView(val)) {
+          if (typeof DataView !== 'undefined' && val instanceof DataView) {
+            return new DataView(val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength));
+          }
+          var Ctor = val.constructor;
+          return new Ctor(val.buffer.slice(val.byteOffset, val.byteOffset + val.byteLength));
+        }
+        if (typeof Map !== 'undefined' && val instanceof Map) {
+          var m = new Map();
+          seenKeys.push(val);
+          seenVals.push(m);
+          val.forEach(function (v, k) {
+            m.set(clone(k), clone(v));
+          });
+          return m;
+        }
+        if (typeof Set !== 'undefined' && val instanceof Set) {
+          var s = new Set();
+          seenKeys.push(val);
+          seenVals.push(s);
+          val.forEach(function (v) {
+            s.add(clone(v));
+          });
+          return s;
+        }
+        if (Array.isArray(val)) {
+          var arr = [];
+          seenKeys.push(val);
+          seenVals.push(arr);
+          for (var i = 0; i < val.length; i++) {
+            arr[i] = clone(val[i]);
+          }
+          return arr;
+        }
+        var obj = {};
+        seenKeys.push(val);
+        seenVals.push(obj);
+        var keys = Object.keys(val);
+        for (var j = 0; j < keys.length; j++) {
+          var k = keys[j];
+          obj[k] = clone(val[k]);
+        }
+        return obj;
+      }
+      return clone(value);
+    };
+  }
+
+  /* crypto.randomUUID (Web Crypto API) */
+  if (typeof window.crypto !== 'undefined' && typeof window.crypto.randomUUID !== 'function' && typeof window.crypto.getRandomValues === 'function') {
+    try {
+      window.crypto.randomUUID = function () {
+        var bytes = new Uint8Array(16);
+        window.crypto.getRandomValues(bytes);
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        var hex = [];
+        for (var i = 0; i < 16; i++) {
+          var h = bytes[i].toString(16);
+          hex.push(h.length === 1 ? '0' + h : h);
+        }
+        return (
+          hex[0] + hex[1] + hex[2] + hex[3] + '-' +
+          hex[4] + hex[5] + '-' +
+          hex[6] + hex[7] + '-' +
+          hex[8] + hex[9] + '-' +
+          hex[10] + hex[11] + hex[12] + hex[13] + hex[14] + hex[15]
+        );
+      };
+    } catch (eUuid) { /* ignore */ }
+  }
+
+  /* AbortSignal.timeout (Web API) */
+  if (typeof window.AbortSignal !== 'undefined' && typeof window.AbortSignal.timeout !== 'function' && typeof window.AbortController === 'function') {
+    try {
+      window.AbortSignal.timeout = function (ms) {
+        var controller = new window.AbortController();
+        setTimeout(function () {
+          try { controller.abort(); } catch (eAb) {}
+        }, ms);
+        return controller.signal;
+      };
+    } catch (eAs) { /* ignore */ }
+  }
+})();
+
+/* ============================================================================
+ * 1. STATE, CONSTANTS & DIAGNOSTIC BOOT PILL
+ * ========================================================================== */
+
 var FOCUS_CLASS = 'fs-tv-focus';
 var STYLE_ID = 'flystream-tv-style';
 var TOAST_ID = 'flystream-tv-toast';
+var BOOT_PILL_ID = 'fs-tv-boot-pill';
+var VOICE_BTN_ID = 'fs-tv-voice-btn';
 var ALLOWED_HOSTS = {
   'flystream.net': true,
   'www.flystream.net': true
@@ -25,7 +313,8 @@ var TIZEN_KEYS = [
   'MediaPause',
   'MediaFastForward',
   'MediaRewind',
-  'MediaStop'
+  'MediaStop',
+  'ColorF0Red'
 ];
 var INTERACTIVE_SELECTOR = [
   'a[href]',
@@ -48,15 +337,113 @@ var state = {
   lastScopeKind: 'page',
   backExitArmedAt: 0,
   toastTimer: null,
+  bootHideTimer: null,
   reconcileTimer: null,
   sweepTimer: null,
   blockedPopups: 0,
   removedOverlays: 0,
   observer: null,
-  historyPatched: false
+  historyPatched: false,
+  errors: [],
+  hasError: false,
+  lastPillTone: 'info',
+  voiceRec: null
 };
 
-/* ---------- 1. Anubis / Anti-Bot Safe Passthrough ---------- */
+function updateBootPill(text, tone, autoHideMs) {
+  try {
+    var root = document.documentElement;
+    if (!root) return;
+    var pill = document.getElementById(BOOT_PILL_ID);
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.id = BOOT_PILL_ID;
+      pill.setAttribute('aria-live', 'polite');
+      pill.style.position = 'fixed';
+      pill.style.top = '18px';
+      pill.style.right = '24px';
+      pill.style.zIndex = '2147483647';
+      pill.style.padding = '8px 18px';
+      pill.style.borderRadius = '999px';
+      pill.style.fontFamily = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      pill.style.fontSize = '17px';
+      pill.style.fontWeight = '600';
+      pill.style.letterSpacing = '0.01em';
+      pill.style.maxWidth = '720px';
+      pill.style.whiteSpace = 'nowrap';
+      pill.style.overflow = 'hidden';
+      pill.style.textOverflow = 'ellipsis';
+      pill.style.pointerEvents = 'none';
+      pill.style.transition = 'opacity 250ms ease';
+      pill.style.boxShadow = '0 8px 24px rgba(0, 0, 0, 0.55)';
+      root.appendChild(pill);
+    }
+    var useTone = tone || 'info';
+    state.lastPillTone = useTone;
+    if (useTone === 'error') {
+      pill.style.background = 'rgba(72, 12, 16, 0.96)';
+      pill.style.color = '#ffd6d6';
+      pill.style.border = '2px solid #ff5f5f';
+    } else if (useTone === 'warn') {
+      pill.style.background = 'rgba(66, 44, 6, 0.95)';
+      pill.style.color = '#fff0b8';
+      pill.style.border = '2px solid #ffc145';
+    } else if (useTone === 'ok') {
+      pill.style.background = 'rgba(8, 28, 32, 0.94)';
+      pill.style.color = '#d9fff8';
+      pill.style.border = '2px solid #38f2ff';
+    } else {
+      pill.style.background = 'rgba(8, 14, 22, 0.94)';
+      pill.style.color = '#e8fbff';
+      pill.style.border = '2px solid rgba(56, 242, 255, 0.8)';
+    }
+    pill.textContent = text;
+    pill.style.opacity = '1';
+    pill.style.display = 'block';
+    if (state.bootHideTimer) {
+      clearTimeout(state.bootHideTimer);
+      state.bootHideTimer = null;
+    }
+    if (autoHideMs && !state.hasError) {
+      state.bootHideTimer = setTimeout(function () {
+        var el = document.getElementById(BOOT_PILL_ID);
+        if (el && !state.hasError) {
+          el.style.opacity = '0';
+        }
+      }, autoHideMs);
+    }
+  } catch (err) { /* ignore */ }
+}
+
+function recordError(kind, msg, src, line) {
+  var entry = String(kind || 'Error') + ': ' + String(msg || 'Unknown error');
+  if (src) {
+    var shortSrc = String(src).split('/').pop();
+    entry += ' (' + shortSrc + (line ? ':' + line : '') + ')';
+  }
+  state.errors.push(entry);
+  if (state.errors.length > 20) state.errors.shift();
+  state.hasError = true;
+  updateBootPill('TV JS Error: ' + entry, 'error', 0);
+}
+
+try {
+  window.addEventListener('error', function (ev) {
+    if (!ev) return;
+    recordError('Error', ev.message || (ev.error && ev.error.message) || 'Script error', ev.filename, ev.lineno);
+  }, true);
+  window.addEventListener('unhandledrejection', function (ev) {
+    var reason = ev && ev.reason;
+    var msg = reason ? (reason.message || String(reason)) : 'Unhandled promise rejection';
+    recordError('Promise', msg, '', '');
+  });
+} catch (errHook) { /* ignore */ }
+
+updateBootPill('FlyStream TV v1.1.0 · Booting...', 'info', 0);
+
+/* ============================================================================
+ * 2. ANUBIS / ANTI-BOT SAFE PASSTHROUGH
+ * ========================================================================== */
 
 function isBotChallenge() {
   try {
@@ -80,7 +467,9 @@ function isBotChallenge() {
   }
 }
 
-/* ---------- 2. Utility & Toast ---------- */
+/* ============================================================================
+ * 3. UTILITIES & TOAST
+ * ========================================================================== */
 
 function isVisible(el) {
   if (!el || el.nodeType !== 1) return false;
@@ -132,9 +521,7 @@ function showToast(text, ms) {
     state.toastTimer = setTimeout(function () {
       toast.classList.remove('is-visible');
     }, ms || 1800);
-  } catch (err) {
-    /* ignore toast errors */
-  }
+  } catch (err) { /* ignore */ }
 }
 
 function wakePlayerHud(playerEl) {
@@ -148,9 +535,7 @@ function wakePlayerHud(playerEl) {
       clientY: Math.floor(rect.top + rect.height / 2)
     });
     playerEl.dispatchEvent(evt);
-  } catch (err) {
-    /* ignore */
-  }
+  } catch (err) { /* ignore */ }
 }
 
 function getPlayerRoot() {
@@ -194,7 +579,9 @@ function safeClick(el) {
   }
 }
 
-/* ---------- 3. Tizen Hardware Key Registration ---------- */
+/* ============================================================================
+ * 4. TIZEN HARDWARE KEY REGISTRATION
+ * ========================================================================== */
 
 function registerTizenKeys() {
   try {
@@ -208,12 +595,12 @@ function registerTizenKeys() {
         }
       }
     }
-  } catch (err) {
-    /* non-Tizen browser environment */
-  }
+  } catch (err) { /* non-Tizen browser */ }
 }
 
-/* ---------- 4. TV CSS Injection ---------- */
+/* ============================================================================
+ * 5. TV CSS & VOICE SEARCH BUTTON
+ * ========================================================================== */
 
 function injectCss() {
   if (document.getElementById(STYLE_ID)) return;
@@ -231,9 +618,9 @@ function injectCss() {
     '  transform: scale(1.045) !important;',
     '  transition: transform 140ms ease, box-shadow 140ms ease !important;',
     '}',
-    'button.round.' + FOCUS_CLASS + ', .rp__btn.' + FOCUS_CLASS + ', .hdr-btn.' + FOCUS_CLASS + ' {',
+    'button.round.' + FOCUS_CLASS + ', .rp__btn.' + FOCUS_CLASS + ', .hdr-btn.' + FOCUS_CLASS + ', #' + VOICE_BTN_ID + '.' + FOCUS_CLASS + ' {',
     '  border-radius: 999px !important;',
-    '  transform: scale(1.08) !important;',
+    '  transform: scale(1.07) !important;',
     '  transition: transform 120ms ease, box-shadow 120ms ease !important;',
     '}',
     'input.' + FOCUS_CLASS + ', textarea.' + FOCUS_CLASS + ', label.toggle.' + FOCUS_CLASS + ' {',
@@ -245,6 +632,25 @@ function injectCss() {
     'html.season-fx::before, html.season-fx::after {',
     '  display: none !important;',
     '  animation: none !important;',
+    '}',
+    '#' + VOICE_BTN_ID + ' {',
+    '  position: fixed;',
+    '  top: 18px;',
+    '  left: 24px;',
+    '  z-index: 2147483630;',
+    '  display: inline-flex;',
+    '  align-items: center;',
+    '  gap: 8px;',
+    '  padding: 10px 20px;',
+    '  border-radius: 999px;',
+    '  background: rgba(12, 22, 34, 0.92);',
+    '  color: #eefaff;',
+    '  border: 2px solid rgba(56, 242, 255, 0.55);',
+    '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;',
+    '  font-size: 18px;',
+    '  font-weight: 600;',
+    '  cursor: pointer;',
+    '  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);',
     '}',
     '.fs-tv-toast {',
     '  position: fixed;',
@@ -280,7 +686,135 @@ function injectCss() {
   (document.head || document.documentElement).appendChild(style);
 }
 
-/* ---------- 5. Popup & Click-Hijack Shield ---------- */
+function ensureVoiceButton() {
+  try {
+    var existing = document.getElementById(VOICE_BTN_ID);
+    var inPlayer = !!getPlayerRoot();
+    if (existing) {
+      existing.style.display = inPlayer ? 'none' : 'inline-flex';
+      return existing;
+    }
+    var btn = document.createElement('button');
+    btn.id = VOICE_BTN_ID;
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'Voice Search');
+    btn.textContent = '\uD83C\uDFA4 Voice Search';
+    btn.style.display = inPlayer ? 'none' : 'inline-flex';
+    btn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      triggerVoiceSearch();
+    });
+    document.body.appendChild(btn);
+    return btn;
+  } catch (err) {
+    return null;
+  }
+}
+
+function findSearchInput() {
+  var selectors = ['input[type="search"]', 'input[placeholder*="Search" i]', 'input[aria-label*="Search" i]', 'main input[type="text"]', '#search-input'];
+  for (var i = 0; i < selectors.length; i++) {
+    var el = document.querySelector(selectors[i]);
+    if (el && isVisible(el)) return el;
+  }
+  return null;
+}
+
+function startSpeechDictation(inputEl) {
+  var SpeechCtor = window.webkitSpeechRecognition || window.SpeechRecognition;
+  if (!SpeechCtor || !inputEl) return false;
+  try {
+    if (state.voiceRec && typeof state.voiceRec.abort === 'function') {
+      state.voiceRec.abort();
+    }
+    var rec = new SpeechCtor();
+    state.voiceRec = rec;
+    rec.lang = 'en-US';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onstart = function () {
+      showToast('Listening... Speak title', 3500);
+    };
+    rec.onresult = function (event) {
+      var transcript = '';
+      if (event && event.results && event.results[0] && event.results[0][0]) {
+        transcript = String(event.results[0][0].transcript || '').trim();
+      }
+      if (transcript) {
+        inputEl.value = transcript;
+        try {
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (eEv) { /* ignore */ }
+        showToast('Search: ' + transcript, 2000);
+      }
+    };
+    rec.onerror = function () {
+      showToast('Use SolarCell Mic on keyboard', 2200);
+    };
+    rec.onend = function () {
+      state.voiceRec = null;
+    };
+    rec.start();
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+function activateSearchInputForVoice(inputEl) {
+  if (!inputEl) return false;
+  try {
+    inputEl.setAttribute('type', 'search');
+    inputEl.setAttribute('inputmode', 'search');
+  } catch (err) { /* ignore */ }
+  state.imeActive = true;
+  setFocus(inputEl, { nativeFocus: true });
+  safeClick(inputEl);
+  if (!startSpeechDictation(inputEl)) {
+    showToast('Press Mic on SolarCell remote to dictate', 2600);
+  }
+  return true;
+}
+
+function triggerVoiceSearch() {
+  var existingInput = findSearchInput();
+  if (existingInput) {
+    return activateSearchInputForVoice(existingInput);
+  }
+  var searchLink = document.querySelector('a.round[aria-label="Search"][href="/search"], a[href="/search"]');
+  if (searchLink) {
+    safeClick(searchLink);
+  } else if (window.location.pathname !== '/search') {
+    try {
+      window.history.pushState({}, '', '/search');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    } catch (eNav) {
+      window.location.href = '/search';
+    }
+  }
+  var tries = 0;
+  function waitInput() {
+    var inp = findSearchInput();
+    if (inp) {
+      activateSearchInputForVoice(inp);
+      return;
+    }
+    tries += 1;
+    if (tries < 20) {
+      setTimeout(waitInput, 120);
+    } else {
+      showToast('Open Search to dictate', 1800);
+    }
+  }
+  setTimeout(waitInput, 120);
+  return true;
+}
+
+/* ============================================================================
+ * 6. POPUP & CLICK-HIJACK SHIELD
+ * ========================================================================== */
 
 function isAllowedPopupUrl(url) {
   if (!url) return false;
@@ -312,14 +846,12 @@ function installPopupShield() {
       wrappedOpen.__fsShielded = true;
       window.open = wrappedOpen;
     }
-  } catch (err) {
-    /* ignore if read-only */
-  }
+  } catch (err) { /* ignore */ }
 }
 
 function isProtectedContainer(el) {
   if (!el || el.nodeType !== 1) return true;
-  if (el.id === 'fs-app' || el.id === TOAST_ID) return true;
+  if (el.id === 'fs-app' || el.id === TOAST_ID || el.id === BOOT_PILL_ID || el.id === VOICE_BTN_ID) return true;
   if (el.closest && el.closest('#fs-app, .reel-player-mount, .rp, .sheet, .pm, .fs-player-menu, [role="dialog"]')) {
     return true;
   }
@@ -360,12 +892,12 @@ function sweepClickHijackOverlays() {
         state.removedOverlays += 1;
       }
     }
-  } catch (err) {
-    /* ignore sweep errors */
-  }
+  } catch (err) { /* ignore */ }
 }
 
-/* ---------- 6. Scope & Focusable Discovery ---------- */
+/* ============================================================================
+ * 7. SCOPE & FOCUSABLE DISCOVERY
+ * ========================================================================== */
 
 function getActiveDialog() {
   var menus = document.querySelectorAll('.fs-player-menu div.pm[role="dialog"], div.pm[role="dialog"]');
@@ -400,11 +932,9 @@ function shouldSkipElement(el) {
   if (el.matches && el.matches('button.arrow.left, button.arrow.right, button.arrow[aria-label^="Scroll "]')) {
     return true;
   }
-  /* Skip checkbox inside label.toggle because the label itself is the focus target */
   if (el.tagName && el.tagName.toUpperCase() === 'INPUT' && el.getAttribute('type') === 'checkbox' && el.closest && el.closest('label.toggle')) {
     return true;
   }
-  /* Skip nested interactive controls inside posters/cards unless it's a distinct button in .ep */
   var parent = el.parentElement;
   while (parent && parent !== document.body) {
     if (parent.matches && parent.matches('a.poster, a.still, label.toggle, button, a[href]')) {
@@ -415,7 +945,7 @@ function shouldSkipElement(el) {
   return false;
 }
 
-function getFocusables(scopeEl) {
+function getFocusables(scopeEl, includeVoice) {
   if (!scopeEl) return [];
   var nodes = scopeEl.querySelectorAll(INTERACTIVE_SELECTOR);
   var list = [];
@@ -423,6 +953,12 @@ function getFocusables(scopeEl) {
     var el = nodes[i];
     if (!shouldSkipElement(el)) {
       list.push(el);
+    }
+  }
+  if (includeVoice) {
+    var vb = document.getElementById(VOICE_BTN_ID);
+    if (vb && isVisible(vb) && list.indexOf(vb) === -1) {
+      list.push(vb);
     }
   }
   return list;
@@ -440,7 +976,6 @@ function findPlayerControls(rp) {
       }
     }
   }
-  /* Also catch floating Skip Intro button inside player */
   var allBtns = rp.querySelectorAll('button:not([disabled])');
   for (var b = 0; b < allBtns.length; b++) {
     var btn = allBtns[b];
@@ -453,7 +988,9 @@ function findPlayerControls(rp) {
   return result;
 }
 
-/* ---------- 7. Focus Management & Auto-Scroll ---------- */
+/* ============================================================================
+ * 8. FOCUS MANAGEMENT & AUTO-SCROLL
+ * ========================================================================== */
 
 function clearFocusVisual() {
   var prev = document.querySelectorAll('.' + FOCUS_CLASS);
@@ -463,13 +1000,12 @@ function clearFocusVisual() {
 }
 
 function scrollElementIntoTvView(el) {
-  if (!el) return;
+  if (!el || el.id === VOICE_BTN_ID) return;
   try {
     el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
   } catch (err) {
     try { el.scrollIntoView(false); } catch (e2) { /* ignore */ }
   }
-  /* Keep horizontal poster carousels centered nicely */
   try {
     var scroller = el.closest ? el.closest('.track, .row, .carousel') : null;
     if (scroller && scroller.scrollWidth > scroller.clientWidth) {
@@ -483,9 +1019,7 @@ function scrollElementIntoTvView(el) {
         scroller.scrollLeft = targetLeft;
       }
     }
-  } catch (err) {
-    /* ignore */
-  }
+  } catch (err) { /* ignore */ }
 }
 
 function setFocus(el, opts) {
@@ -536,12 +1070,11 @@ function pickDefaultElement(scope) {
     for (var i = 0; i < preferredDialog.length; i++) {
       if (!shouldSkipElement(preferredDialog[i])) return preferredDialog[i];
     }
-    var df = getFocusables(el);
+    var df = getFocusables(el, false);
     return df.length ? df[0] : null;
   }
 
   if (scope.kind === 'player') {
-    /* Start in playback/seek mode so Left/Right seek immediately; ArrowDown wakes controls */
     return null;
   }
 
@@ -561,11 +1094,13 @@ function pickDefaultElement(scope) {
       if (!shouldSkipElement(matches[m])) return matches[m];
     }
   }
-  var all = getFocusables(el);
+  var all = getFocusables(el, scope.kind === 'page');
   return all.length ? all[0] : null;
 }
 
-/* ---------- 8. Geometric Spatial Navigation Scoring ---------- */
+/* ============================================================================
+ * 9. GEOMETRIC SPATIAL NAVIGATION SCORING
+ * ========================================================================== */
 
 function getRowContainer(el) {
   if (!el || !el.closest) return null;
@@ -616,7 +1151,6 @@ function findNext(current, dir, candidates) {
 
     if (!inDir) continue;
 
-    /* Same-row horizontal preference keeps D-pad smoothly inside carousels / button rows */
     var sameRow = fromRow && getRowContainer(cand) === fromRow;
     var overlapY = Math.min(from.bottom, to.bottom) - Math.max(from.top, to.top);
     var overlapX = Math.min(from.right, to.right) - Math.max(from.left, to.left);
@@ -657,7 +1191,9 @@ function findNext(current, dir, candidates) {
   return best || bestFallback;
 }
 
-/* ---------- 9. Video Player Control Helpers ---------- */
+/* ============================================================================
+ * 10. VIDEO PLAYER CONTROL HELPERS
+ * ========================================================================== */
 
 function seekVideoBy(deltaSec) {
   var rp = getPlayerRoot();
@@ -726,16 +1262,15 @@ function handleRangeAdjust(inputEl, dir) {
   try {
     inputEl.dispatchEvent(new Event('input', { bubbles: true }));
     inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-  } catch (err) {
-    /* ignore */
-  }
+  } catch (err) { /* ignore */ }
   showToast(inputEl.value, 900);
 }
 
-/* ---------- 10. Back / Return Key Priority Chain ---------- */
+/* ============================================================================
+ * 11. BACK / RETURN KEY PRIORITY CHAIN
+ * ========================================================================== */
 
 function handleBackKey() {
-  /* 1. Active editable input: blur and return to spatial focus */
   var active = document.activeElement;
   if (active && isEditable(active)) {
     try { active.blur(); } catch (e) {}
@@ -744,7 +1279,6 @@ function handleBackKey() {
     return true;
   }
 
-  /* 2. Settings submenu Back button */
   var subBack = document.querySelector('.fs-player-menu div.pm[role="dialog"] button.hdr-btn[aria-label="Back"], div.pm[role="dialog"] button.hdr-btn[aria-label="Back"]');
   if (subBack && isVisible(subBack)) {
     safeClick(subBack);
@@ -752,7 +1286,6 @@ function handleBackKey() {
     return true;
   }
 
-  /* 3. Any open dialog / settings menu */
   var dialog = getActiveDialog();
   if (dialog) {
     var closeBtn = dialog.querySelector('button.hdr-btn[aria-label="Close"], button.x[aria-label="Close"], button[aria-label="Close"], button.x');
@@ -769,7 +1302,6 @@ function handleBackKey() {
     }
   }
 
-  /* 4. Open video player: exit fullscreen -> click .rp__back */
   var rp = getPlayerRoot();
   if (rp) {
     if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
@@ -789,7 +1321,6 @@ function handleBackKey() {
     }
   }
 
-  /* 5. Detail or sub-page */
   var path = window.location.pathname || '/';
   if (path !== '/' && path !== '') {
     var detailBack = document.querySelector('article.detail > button.back[aria-label="Back"], article.detail > button.back');
@@ -802,7 +1333,6 @@ function handleBackKey() {
     return true;
   }
 
-  /* 6. Home root: double-tap Back within 3 seconds to exit */
   var now = Date.now();
   if (state.backExitArmedAt && now - state.backExitArmedAt < 3000) {
     state.backExitArmedAt = 0;
@@ -822,7 +1352,9 @@ function handleBackKey() {
   return true;
 }
 
-/* ---------- 11. Keyboard & Samsung Remote Handler ---------- */
+/* ============================================================================
+ * 12. KEYBOARD & SAMSUNG REMOTE HANDLER
+ * ========================================================================== */
 
 function getKeyCode(e) {
   return e.keyCode || e.which || 0;
@@ -840,7 +1372,15 @@ function handleKeyDown(e) {
   var code = getKeyCode(e);
   var key = e.key || '';
 
-  /* Hardware Media keys always control video directly */
+  /* Red button (ColorF0Red = 403) opens Voice Search anywhere outside player */
+  if (code === 403 || key === 'ColorF0Red') {
+    e.preventDefault();
+    e.stopPropagation();
+    triggerVoiceSearch();
+    return;
+  }
+
+  /* Hardware Media keys */
   if (code === 10252 || key === 'MediaPlayPause') {
     e.preventDefault();
     e.stopPropagation();
@@ -892,7 +1432,6 @@ function handleKeyDown(e) {
     return;
   }
 
-  /* Samsung Return / Escape / Backspace outside editable inputs */
   var activeEl = document.activeElement;
   var editing = activeEl && isEditable(activeEl);
   if (code === 10009 || key === 'XF86Back' || key === 'GoBack' || key === 'Escape' || code === 27 || ((code === 8 || key === 'Backspace') && !editing)) {
@@ -902,7 +1441,7 @@ function handleKeyDown(e) {
     return;
   }
 
-  /* If user is actively typing inside an input/textarea */
+  /* Active editable input: let typing through, escape down cleanly to leftmost result */
   if (editing) {
     if (key === 'ArrowDown' || code === 40) {
       e.preventDefault();
@@ -910,7 +1449,7 @@ function handleKeyDown(e) {
       try { activeEl.blur(); } catch (err4) {}
       state.imeActive = false;
       var escScope = getActiveScope();
-      var escList = getFocusables(escScope.el);
+      var escList = getFocusables(escScope.el, escScope.kind === 'page');
       var escRect = getRect(activeEl);
       var bestResult = null;
       var bestRowTop = Infinity;
@@ -942,7 +1481,7 @@ function handleKeyDown(e) {
 
   var scope = getActiveScope();
 
-  /* Video player mode (no dialog/settings open) */
+  /* Video player mode (no dialog open) */
   if (scope.kind === 'player') {
     var rp = scope.el;
     if (!state.playerControlsFocused || !state.focused || !isVisible(state.focused)) {
@@ -981,7 +1520,6 @@ function handleKeyDown(e) {
         return;
       }
     } else {
-      /* Inside player controls bar or top bar */
       e.preventDefault();
       e.stopPropagation();
       wakePlayerHud(rp);
@@ -1041,10 +1579,10 @@ function handleKeyDown(e) {
     return;
   }
 
-  var candidates = getFocusables(scope.el);
+  var candidates = getFocusables(scope.el, scope.kind === 'page');
   if (!candidates.length) return;
 
-  if (!state.focused || !isVisible(state.focused) || !scope.el.contains(state.focused)) {
+  if (!state.focused || !isVisible(state.focused) || (state.focused.id !== VOICE_BTN_ID && !scope.el.contains(state.focused))) {
     var initEl = pickDefaultElement(scope) || candidates[0];
     setFocus(initEl);
     return;
@@ -1056,22 +1594,23 @@ function handleKeyDown(e) {
   }
 }
 
-/* ---------- 12. SPA MutationObserver & History Reconciliation ---------- */
+/* ============================================================================
+ * 13. SPA MUTATION OBSERVER & HISTORY RECONCILIATION
+ * ========================================================================== */
 
 function reconcile() {
   if (!state.booted) return;
   sweepClickHijackOverlays();
+  ensureVoiceButton();
 
   var scope = getActiveScope();
   var currentPath = window.location.pathname || '/';
   var scopeChanged = scope.kind !== state.lastScopeKind;
   var pathChanged = currentPath !== state.lastPath;
-  var focusInvalid = state.focused && (!isVisible(state.focused) || !scope.el.contains(state.focused));
+  var focusInvalid = state.focused && (!isVisible(state.focused) || (state.focused.id !== VOICE_BTN_ID && !scope.el.contains(state.focused)));
 
   if (scope.kind === 'player' && !getActiveDialog()) {
-    if (scopeChanged || pathChanged) {
-      clearPlayerControlFocus();
-    } else if (focusInvalid) {
+    if (scopeChanged || pathChanged || focusInvalid) {
       clearPlayerControlFocus();
     }
   } else if (scopeChanged || pathChanged || focusInvalid || !state.focused) {
@@ -1109,15 +1648,15 @@ function patchHistory() {
         }
       })(methods[i]);
     }
-  } catch (err) {
-    /* ignore */
-  }
+  } catch (err) { /* ignore */ }
   window.addEventListener('popstate', function () {
     scheduleReconcile(140);
   });
 }
 
-/* ---------- 13. Boot & Debug Hook ---------- */
+/* ============================================================================
+ * 14. BOOT & DEBUG HOOK
+ * ========================================================================== */
 
 function boot() {
   if (state.booted) return;
@@ -1128,6 +1667,7 @@ function boot() {
   injectCss();
   installPopupShield();
   patchHistory();
+  ensureVoiceButton();
 
   window.addEventListener('keydown', handleKeyDown, true);
 
@@ -1144,22 +1684,32 @@ function boot() {
 
   state.sweepTimer = setInterval(sweepClickHijackOverlays, 2500);
   reconcile();
+
+  if (!state.hasError) {
+    updateBootPill('FlyStream TV v1.1.0 · Ready (Red = Voice Search)', 'ok', 4500);
+  }
 }
 
 function waitForApp() {
   if (isBotChallenge()) {
+    if (!state.hasError) {
+      updateBootPill('FlyStream TV · Anubis check...', 'info', 0);
+    }
     setTimeout(waitForApp, 350);
     return;
   }
   boot();
 }
 
-/* Small read-only hook for automated audits */
 window.__FLYSTREAM_TV__ = {
+  version: '1.1.0',
   isChallenge: isBotChallenge,
   getFocused: function () { return state.focused; },
+  getErrors: function () { return state.errors.slice(); },
+  triggerVoiceSearch: triggerVoiceSearch,
   getState: function () {
     return {
+      version: '1.1.0',
       booted: state.booted,
       scope: state.lastScopeKind,
       path: window.location.pathname || '/',
@@ -1167,6 +1717,11 @@ window.__FLYSTREAM_TV__ = {
       imeActive: state.imeActive,
       blockedPopups: state.blockedPopups,
       removedOverlays: state.removedOverlays,
+      errorCount: state.errors.length,
+      pillText: (function () {
+        var p = document.getElementById(BOOT_PILL_ID);
+        return p ? p.textContent : null;
+      })(),
       focusedTag: state.focused ? state.focused.tagName : null,
       focusedClass: state.focused ? state.focused.className : null,
       focusedText: state.focused ? String(state.focused.getAttribute('aria-label') || state.focused.textContent || '').trim().slice(0, 60) : null
