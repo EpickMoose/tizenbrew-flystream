@@ -1,8 +1,8 @@
 {
   "name": "tizenbrew-flystream",
   "appName": "FlyStream TV",
-  "version": "1.1.0",
-  "description": "10-foot Samsung Smart TV (Tizen 6.5 / Chromium 85) polyfills, spatial navigation, voice search, remote UX, and popup shield for flystream.net",
+  "version": "2.0.0",
+  "description": "60fps native 10-foot 4K cinema TV UI for Samsung Tizen 6.5 (Chromium 85) running same-origin on flystream.net",
   "packageType": "mods",
   "websiteURL": "https://flystream.net",
   "main": "dist/userScript.js",
