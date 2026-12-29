@@ -1,0 +1,21 @@
+{
+  "name": "tizenbrew-flystream",
+  "appName": "FlyStream TV",
+  "version": "1.0.0",
+  "description": "10-foot Samsung Smart TV (Tizen 6.5) spatial navigation, remote UX, and popup shield for flystream.net",
+  "packageType": "mods",
+  "websiteURL": "https://flystream.net",
+  "main": "dist/userScript.js",
+  "keys": [
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause",
+    "MediaFastForward",
+    "MediaRewind",
+    "MediaStop"
+  ],
+  "scripts": {
+    "build": "node build.mjs",
+    "serve": "node serve-local.mjs"
+  }
+}
