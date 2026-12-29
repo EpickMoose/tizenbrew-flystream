@@ -1,8 +1,8 @@
 {
   "name": "tizenbrew-flystream",
   "appName": "FlyStream TV",
-  "version": "2.0.0",
-  "description": "60fps native 10-foot 4K cinema TV UI for Samsung Tizen 6.5 (Chromium 85) running same-origin on flystream.net",
+  "version": "2.1.0",
+  "description": "Warm matte editorial 10-foot 4K cinema UI for Samsung Tizen 6.5 (Chromium 85) with Turnstile session handshake, 3-layer fallback, and voice search",
   "packageType": "mods",
   "websiteURL": "https://flystream.net",
   "main": "dist/userScript.js",
