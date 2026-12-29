@@ -19,7 +19,7 @@ const banner = [
   `/* ${pkg.appName} (${pkg.name}) v${pkg.version}`,
   ` * Target: ${pkg.websiteURL} | TizenBrew packageType: ${pkg.packageType}`,
   ` * Compatibility: ES5 / Samsung Tizen 6.5 (Chromium 85+)`,
-  ` * Bundled: hls.js 1.5.18 (TV-safe MSE buffer limits)`,
+  ` * Bundled: lazy hls.js 1.5.18 (loaded on first video playback only)`,
   ` * Built: ${new Date().toISOString()}`,
   ` */`
 ].join('\n');
@@ -32,11 +32,15 @@ const output = [
   `var __fsHost = String((window.location && window.location.hostname) || '').toLowerCase();`,
   `if (__fsHost && !/(?:^|\\.)flystream\\.net$/i.test(__fsHost) && __fsHost !== '127.0.0.1' && __fsHost !== 'localhost') { return; }`,
   `if (window.__FLYSTREAM_TV_LOADED__) { return; }`,
-  `if (typeof window.Hls !== 'function') {`,
+  `function initVendorHls() {`,
+  `if (typeof window.Hls === 'function') { return window.Hls; }`,
   `(function () {`,
   hlsSrc,
   `}).call(window);`,
+  `return window.Hls;`,
   `}`,
+  `window.__FS_ENSURE_HLS__ = initVendorHls;`,
+  `window.initVendorHls = initVendorHls;`,
   src.trim(),
   `})();`,
   `/*__FLYSTREAM_OTA_END__*/`,
@@ -46,4 +50,4 @@ const output = [
 fs.mkdirSync(distDir, { recursive: true });
 fs.writeFileSync(distPath, output, 'utf8');
 
-console.log(`Built ${distPath} (${Buffer.byteLength(output, 'utf8')} bytes, incl. hls.js ${Buffer.byteLength(hlsSrc, 'utf8')} bytes)`);
+console.log(`Built ${distPath} (${Buffer.byteLength(output, 'utf8')} bytes, lazy hls.js ${Buffer.byteLength(hlsSrc, 'utf8')} bytes)`);
