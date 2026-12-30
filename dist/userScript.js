@@ -1,9 +1,9 @@
 /*__FLYSTREAM_OTA_START__*/
-/* FlyStream TV (tizenbrew-flystream) v3.0.0
+/* FlyStream TV (tizenbrew-flystream) v3.1.0
  * Target: https://flystream.net | TizenBrew packageType: mods
  * Compatibility: ES5 / Samsung Tizen 6.5 (Chromium 85+)
  * Bundled: lazy hls.js 1.5.18 (loaded on first video playback only)
- * Built: 2026-12-29T20:58:46.391Z
+ * Built: 2026-12-30T01:51:52.836Z
  */
 (function () {
 'use strict';
@@ -21,10 +21,11 @@ return window.Hls;
 }
 window.__FS_ENSURE_HLS__ = initVendorHls;
 window.initVendorHls = initVendorHls;
-/* FlyStream TV v3.0.0 - 60fps Hardware-Tuned Samsung Tizen 6.5 Cinema Engine
+/* FlyStream TV v3.1.0 - 60fps Hardware-Tuned Samsung Tizen 6.5 Cinema Engine
  * Strict ES5 (Acorn ecmaVersion: 5 verified). Chrome-85-safe CSS only.
- * O(1) 2D rail focus matrix, GPU translate3d tracks, cached views (0ms Back),
- * localStorage catalog cache (30ms warm boot), lazy hls.js 1.5.18, FlyPass 4K/MP4 parity.
+ * Native WebView remote focus sync, keydown/keyup/keypress multi-target capture,
+ * document-start fetch/XHR SvelteKit session capture, 4s auto-native fallback,
+ * O(1) 2D rail focus matrix, cached views (0ms Back), lazy hls.js 1.5.18.
  */
 
 if (window.top !== window) {
@@ -44,7 +45,7 @@ if (window.__FLYSTREAM_TV_LOADED__) {
 }
 window.__FLYSTREAM_TV_LOADED__ = true;
 
-var USER_SCRIPT_VERSION = '3.0.0';
+var USER_SCRIPT_VERSION = '3.1.0';
 var BOOT_START_MS = (window.performance && typeof window.performance.now === 'function')
   ? window.performance.now()
   : Date.now();
@@ -294,6 +295,7 @@ var ORIGIN = 'https://flystream.net';
 var ROOT_ID = 'fs-tv-root';
 var STYLE_ID = 'fs-tv-styles';
 var TOAST_ID = 'fs-tv-toast';
+var KEY_DEBUG_ID = 'fs-tv-key-debug';
 var FOCUS_CLASS = 'fs-tv-focus';
 
 var STORE_CONTINUE = 'fs_tv_continue_v2';
@@ -304,7 +306,7 @@ var STORE_SUB_PREFS = 'fs_tv_sub_prefs_v3';
 var CATALOG_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 var ALLOWED_HOSTS = { 'flystream.net': true, 'www.flystream.net': true };
-var TIZEN_KEYS = ['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaFastForward', 'MediaRewind', 'MediaStop', 'ColorF0Red', 'ColorF3Blue'];
+var TIZEN_KEYS = ['MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaFastForward', 'MediaRewind', 'MediaStop', 'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue'];
 
 /* Pre-computed 1920x1080 layout metrics (Zero getBoundingClientRect() on D-pad!) */
 var VIEWPORT_W = 1920;
@@ -353,6 +355,13 @@ var app = {
   booted: false,
   nativeMode: false,
   nativeTargetPath: '',
+  autoNativeTriggered: false,
+  capturedHeaders: {},
+  interceptedCount: 0,
+  activeDownKeys: {},
+  lastKeyCode: 0,
+  lastKeyType: '',
+  keyDebugTimer: null,
   view: 'home',         /* home | movies | tv | search | watchlist | detail | player */
   viewStack: [],
   views: {},            /* persistent view cache: paneEl, canvasEl, rails, railIndex, inNav, scrollY, totalHeight, shelfMap */
@@ -901,6 +910,7 @@ function runTurnstileReverify() {
 function rawFetchJson(url, timeoutMs) {
   var tMs = timeoutMs || 3500;
   app.lastUrl = url;
+  updateLoadingStatusText();
   var ctrl = typeof window.AbortController === 'function' ? new window.AbortController() : null;
   var abortTimer = null;
   if (ctrl) {
@@ -908,14 +918,20 @@ function rawFetchJson(url, timeoutMs) {
       try { ctrl.abort(); } catch (e) {}
     }, tMs);
   }
+  var hdrs = { 'Accept': 'application/json' };
+  var capKeys = Object.keys(app.capturedHeaders || {});
+  for (var hi = 0; hi < capKeys.length; hi++) {
+    hdrs[capKeys[hi]] = app.capturedHeaders[capKeys[hi]];
+  }
   var opts = {
     method: 'GET',
     credentials: 'include',
-    headers: { 'Accept': 'application/json' }
+    headers: hdrs
   };
   if (ctrl) opts.signal = ctrl.signal;
 
-  var fetchWork = window.fetch(url, opts).then(function (res) {
+  var fetchFn = window.__FS_ORIG_FETCH__ || window.fetch;
+  var fetchWork = fetchFn.call(window, url, opts).then(function (res) {
     if (!res.ok) {
       return { ok: false, status: res.status, data: null, error: 'HTTP ' + res.status };
     }
@@ -941,6 +957,138 @@ function rawFetchJson(url, timeoutMs) {
     return { ok: false, status: 0, data: null, error: msg };
   });
 }
+
+function captureSessionHeader(k, v) {
+  if (!k || !v) return;
+  var lk = String(k).toLowerCase();
+  if (lk.indexOf('x-') === 0 || lk === 'authorization') {
+    app.capturedHeaders[k] = String(v);
+  }
+}
+
+function shelfMetaFromApiUrl(urlStr) {
+  var u = String(urlStr || '').toLowerCase();
+  if (u.indexOf('/api/tmdb/trending/movie') !== -1) return { key: 'trending-movie', title: 'Trending Films', type: 'movie' };
+  if (u.indexOf('/api/tmdb/trending/tv') !== -1) return { key: 'trending-tv', title: 'Trending Series', type: 'tv' };
+  if (u.indexOf('/api/tmdb/movie/popular') !== -1) return { key: 'popular-movie', title: 'Popular Films', type: 'movie' };
+  if (u.indexOf('/api/tmdb/tv/popular') !== -1) return { key: 'popular-tv', title: 'Popular Series', type: 'tv' };
+  if (u.indexOf('/api/tmdb/movie/top_rated') !== -1) return { key: 'top-movie', title: 'Top Rated Films', type: 'movie' };
+  if (u.indexOf('/api/tmdb/tv/top_rated') !== -1) return { key: 'top-tv', title: 'Top Rated Series', type: 'tv' };
+  if (u.indexOf('/api/tmdb/discover/movie') !== -1) return { key: 'discover-movie', title: 'Featured Films', type: 'movie' };
+  if (u.indexOf('/api/tmdb/discover/tv') !== -1) return { key: 'discover-tv', title: 'Featured Series', type: 'tv' };
+  return { key: 'svelte-featured', title: 'Featured on FlyStream', type: null };
+}
+
+function ingestInterceptedApiResponse(urlStr, data) {
+  if (!data || typeof data !== 'object') return;
+  var u = String(urlStr || '');
+  app.interceptedCount += 1;
+  if (u.indexOf('/api/status') !== -1) {
+    if (data.turnstileVerified) {
+      app.turnstileState = 'verified';
+      updateLoadingStatusText();
+      if (app.booted && !app.homeShelves.length) loadHomeData(false);
+    }
+    return;
+  }
+  if (u.indexOf('/api/tmdb/') !== -1 && Array.isArray(data.results) && data.results.length) {
+    var meta = shelfMetaFromApiUrl(u);
+    var items = mapTitles(data, meta.type);
+    if (!items.length) return;
+    app.lastUrl = u;
+    app.lastHttpStatus = 200;
+    app.lastError = '';
+    var wasFallback = app.loadingState === 'fallback';
+    app.loadingState = 'ready';
+    if (!app.heroItem || app.heroItem.isDomFallback || !app.heroItem.backdropPath) {
+      app.heroItem = items[0];
+    }
+    markInteractive('svelte-intercept');
+    if (app.booted) {
+      if (wasFallback) {
+        app.homeShelves = [{ key: meta.key, title: meta.title, items: items }];
+        renderHomeFull();
+      } else {
+        upsertHomeShelfData(meta.key, meta.title, items);
+      }
+      saveCatalogCache();
+      markCatalogReady();
+    } else {
+      var exists = false;
+      for (var i = 0; i < app.homeShelves.length; i++) {
+        if (app.homeShelves[i].key === meta.key) { app.homeShelves[i].items = items; exists = true; break; }
+      }
+      if (!exists) app.homeShelves.push({ key: meta.key, title: meta.title, items: items });
+      saveCatalogCache();
+    }
+  }
+}
+
+function installNetworkInterceptors() {
+  try {
+    if (typeof window.fetch === 'function' && !window.__FS_ORIG_FETCH__) {
+      var origFetch = window.fetch;
+      window.__FS_ORIG_FETCH__ = origFetch;
+      window.fetch = function (input, init) {
+        var urlStr = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');
+        try {
+          if (init && init.headers) {
+            if (typeof init.headers.forEach === 'function') {
+              init.headers.forEach(function (v, k) { captureSessionHeader(k, v); });
+            } else if (typeof init.headers === 'object') {
+              var ks = Object.keys(init.headers);
+              for (var i = 0; i < ks.length; i++) captureSessionHeader(ks[i], init.headers[ks[i]]);
+            }
+          }
+        } catch (eH) {}
+        var p = origFetch.apply(this, arguments);
+        if (urlStr && (urlStr.indexOf('/api/tmdb/') !== -1 || urlStr.indexOf('/api/status') !== -1)) {
+          p.then(function (res) {
+            if (res && res.ok && typeof res.clone === 'function') {
+              res.clone().json().then(function (data) {
+                ingestInterceptedApiResponse(urlStr, data);
+              }).catch(function () {});
+            }
+          }).catch(function () {});
+        }
+        return p;
+      };
+    }
+  } catch (eF) {}
+
+  try {
+    if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype && !window.XMLHttpRequest.prototype.__fsHooked) {
+      var origOpen = window.XMLHttpRequest.prototype.open;
+      var origSetHdr = window.XMLHttpRequest.prototype.setRequestHeader;
+      var origSend = window.XMLHttpRequest.prototype.send;
+      window.XMLHttpRequest.prototype.__fsHooked = true;
+      window.XMLHttpRequest.prototype.open = function (method, url) {
+        this.__fsUrl = String(url || '');
+        return origOpen.apply(this, arguments);
+      };
+      window.XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+        captureSessionHeader(k, v);
+        return origSetHdr.apply(this, arguments);
+      };
+      window.XMLHttpRequest.prototype.send = function () {
+        var self = this;
+        if (self.__fsUrl && (self.__fsUrl.indexOf('/api/tmdb/') !== -1 || self.__fsUrl.indexOf('/api/status') !== -1)) {
+          self.addEventListener('load', function () {
+            try {
+              if (self.status >= 200 && self.status < 300 && self.responseText) {
+                ingestInterceptedApiResponse(self.__fsUrl, JSON.parse(self.responseText));
+              }
+            } catch (eX) {}
+          });
+        }
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (eXhr) {}
+}
+
+/* Install fetch/XHR interceptors IMMEDIATELY before SvelteKit bootstraps! */
+installNetworkInterceptors();
 
 function apiFetch(path, params, allowReverify, timeoutMs) {
   var url = path + qs(params);
@@ -1227,7 +1375,7 @@ function sweepClickjackOverlays() {
     for (var i = kids.length - 1; i >= 0; i--) {
       var node = kids[i];
       if (!node || node.nodeType !== 1) continue;
-      if (node.id === 'fs-app' || node.id === ROOT_ID || node.id === TOAST_ID || node.id === 'turnstile-container' || node.id === 'fs-tv-player-wrap' || node.id === 'fs-tv-drawer' || node.id === 'fs-tv-turnstile-banner' || node.id === 'fs-tv-native-return') continue;
+      if (node.id === 'fs-app' || node.id === ROOT_ID || node.id === TOAST_ID || node.id === KEY_DEBUG_ID || node.id === 'turnstile-container' || node.id === 'fs-tv-player-wrap' || node.id === 'fs-tv-drawer' || node.id === 'fs-tv-turnstile-banner' || node.id === 'fs-tv-native-return') continue;
       var tag = node.tagName.toUpperCase();
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'VIDEO' || tag === 'IFRAME') continue;
       if (node.querySelector && node.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="ddos-guard"]')) continue;
@@ -1252,10 +1400,15 @@ function injectStyles() {
   var css = [
     'html, body { background: #121210 !important; color: #F2EDE4 !important; margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif !important; }',
     'body.fs-tv-active { overflow: hidden !important; }',
-    'body.fs-tv-active #fs-app, body.fs-tv-active aside.welcome, body.fs-tv-active div.banner.info, body.fs-tv-active #fs-lang-fab { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
+    /* Keep #fs-app mounted underneath during bootstrap so SvelteKit + Turnstile can mint real sessions! */
+    'body.fs-tv-active #fs-app { opacity: 0.01 !important; pointer-events: none !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; z-index: 1 !important; }',
+    'body.fs-tv-active.fs-tv-catalog-ready #fs-app { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }',
+    'body.fs-tv-active aside.welcome, body.fs-tv-active div.banner.info, body.fs-tv-active #fs-lang-fab { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
     'body.fs-tv-active #fs-app *, body.fs-tv-active canvas { animation: none !important; }',
     'html.season-fx::before, html.season-fx::after { display: none !important; animation: none !important; }',
-    'body.fs-tv-native-nav .' + FOCUS_CLASS + ' { outline: 4px solid #D9A441 !important; outline-offset: 2px !important; }',
+    'body.fs-tv-native-nav .' + FOCUS_CLASS + ' { outline: 4px solid #D9A441 !important; outline-offset: 2px !important; position: relative !important; z-index: 2147483600 !important; }',
+    '.fs-tv-key-debug { position: fixed; top: 14px; left: 18px; z-index: 2147483645; background: rgba(18,18,16,0.92); color: #D9A441; border: 1px solid #D9A441; padding: 5px 12px; font-family: Consolas, "Courier New", monospace; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; pointer-events: none; display: none; }',
+    '.fs-tv-key-debug.is-visible { display: block; }',
     '#' + ROOT_ID + ' { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 2147483000; background: #121210; color: #F2EDE4; display: flex; flex-direction: column; overflow: hidden; outline: none; }',
     '#' + ROOT_ID + '.is-hidden { display: none !important; }',
     /* Top Navigation Bar (Fixed 76px) */
@@ -1463,10 +1616,46 @@ function buildShell() {
   root.appendChild(nav);
   root.appendChild(main);
   document.body.appendChild(root);
+  document.body.tabIndex = 0;
+  root.tabIndex = 0;
   document.body.classList.add('fs-tv-active');
-  suppressHostParasites();
-  try { window.focus(); root.focus(); } catch (e) {}
+  reclaimWebViewFocus();
   return root;
+}
+
+function safeNativeFocus(elNode) {
+  if (!elNode || typeof elNode.focus !== 'function') return;
+  try {
+    if (elNode.tabIndex < 0 && elNode.tagName !== 'BUTTON' && elNode.tagName !== 'A' && elNode.tagName !== 'INPUT') {
+      elNode.tabIndex = 0;
+    }
+    try { elNode.focus({ preventScroll: true }); } catch (e1) { elNode.focus(); }
+  } catch (e2) {}
+}
+
+function reclaimWebViewFocus() {
+  try {
+    if (document.body) {
+      document.body.tabIndex = 0;
+    }
+    window.focus();
+    if (app.focused && app.focused.isConnected && app.focused.tagName !== 'INPUT') {
+      safeNativeFocus(app.focused);
+    } else if (!app.nativeMode) {
+      var rt = getEl(ROOT_ID);
+      if (rt) safeNativeFocus(rt);
+      else if (document.body) safeNativeFocus(document.body);
+    } else if (document.body) {
+      safeNativeFocus(document.body);
+    }
+  } catch (e) {}
+}
+
+function markCatalogReady() {
+  try {
+    if (document.body) document.body.classList.add('fs-tv-catalog-ready');
+    suppressHostParasites();
+  } catch (e) {}
 }
 
 function showViewPane(viewName) {
@@ -1505,10 +1694,25 @@ function setFocusNode(node, nativeFocus) {
   }
   app.focused = node;
   node.classList.add(FOCUS_CLASS);
-  if (nativeFocus && typeof node.focus === 'function') {
-    try { node.focus(); } catch (e) {}
-  } else if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== node) {
-    try { document.activeElement.blur(); } catch (e2) {}
+  /* Sync real DOM focus so Samsung Tizen 6.5 WebView hardware remote always has an active focus target! */
+  if (node.tagName === 'INPUT') {
+    if (nativeFocus) {
+      safeNativeFocus(node);
+    } else {
+      if (document.activeElement && document.activeElement === node) {
+        try { node.blur(); } catch (eB) {}
+      }
+      var rt = getEl(ROOT_ID);
+      if (rt) safeNativeFocus(rt);
+    }
+  } else {
+    if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== node) {
+      try { document.activeElement.blur(); } catch (e2) {}
+    }
+    safeNativeFocus(node);
+  }
+  if (app.nativeMode) {
+    try { node.scrollIntoView({ block: 'nearest' }); } catch (eS) {}
   }
   return true;
 }
@@ -2466,18 +2670,25 @@ function armHardBootWatchdog() {
     app.hardBootWatchdog = null;
     if (app.homeShelves.length) return;
     if (tryHarvestDomFallback()) return;
-    if (app.turnstileActive) setTurnstileVisible(false);
     app.loadingState = 'error';
-    app.stage = 'Watchdog timeout (5.0s)';
-    if (!app.lastError) app.lastError = 'Catalog boot exceeded 5.0s';
+    app.stage = 'Auto-Native fallback (4.0s)';
+    if (!app.lastError) app.lastError = 'No /api/tmdb 200 within 4.0s';
+    app.autoNativeTriggered = true;
     renderHomeFull();
-  }, 5000);
+    /* Automatically switch into Native Site View with D-pad focus rings so user is never trapped! */
+    if (!app.nativeMode && !app.player.active) {
+      toggleNativeSiteView(true);
+      var tc = document.getElementById('turnstile-container');
+      if (tc && hasTurnstileWidget(tc)) setTurnstileVisible(true);
+    }
+  }, 4000);
 }
 
 function upsertHomeShelfData(key, title, items) {
   if (!items || !items.length) return;
   clearHardBootWatchdog();
   disconnectDomObserver();
+  markCatalogReady();
   var found = false;
   for (var i = 0; i < app.homeShelves.length; i++) {
     if (app.homeShelves[i].key === key) {
@@ -2495,6 +2706,7 @@ function upsertHomeShelfData(key, title, items) {
 function applyCachedCatalogToHome(cached, sourceLabel) {
   clearHardBootWatchdog();
   disconnectDomObserver();
+  markCatalogReady();
   app.heroItem = cached.hero || (cached.shelves[0] && cached.shelves[0].items[0]) || null;
   app.homeShelves = [];
   for (var i = 0; i < cached.shelves.length; i++) {
@@ -2519,6 +2731,7 @@ function tryHarvestDomFallback() {
     app.loadingState = 'fallback';
     disconnectDomObserver();
     clearHardBootWatchdog();
+    markCatalogReady();
     markInteractive('dom');
     renderHomeFull();
     return true;
@@ -2595,7 +2808,7 @@ function loadHomeData(isRetry) {
   }
 
   setBootStage('[2/3] Probing /api/tmdb/trending/movie/day...');
-  apiFetch('/api/tmdb/trending/movie/day', { language: 'en-US', page: '1' }, !hydratedFromCache, 3500).then(function (res) {
+  apiFetch('/api/tmdb/trending/movie/day', { language: 'en-US', page: '1' }, !hydratedFromCache, 3000).then(function (res) {
     if (res.ok) {
       var probeItems = mapTitles(res.data, 'movie');
       if (probeItems.length) {
@@ -2605,6 +2818,7 @@ function loadHomeData(isRetry) {
           app.heroItem = probeItems[0];
         }
         markInteractive('api');
+        markCatalogReady();
         setBootStage('[3/3] Rendering shelves (HTTP 200)...');
         if (wasFallback) {
           app.homeShelves = [{ key: 'trending-movie', title: 'Trending Films', items: probeItems }];
@@ -2620,10 +2834,14 @@ function loadHomeData(isRetry) {
       }
     }
     if (!app.homeShelves.length && !tryHarvestDomFallback()) {
-      clearHardBootWatchdog();
-      app.loadingState = 'error';
-      app.stage = 'Probe failed (' + (res.status ? ('HTTP ' + res.status) : (res.error || 'error')) + ')';
-      renderHomeFull();
+      /* Keep waiting for SvelteKit session/fetch interception until the 4.0s auto-native watchdog fires! */
+      app.stage = 'Waiting for SvelteKit session (auto-native in 4s)';
+      updateLoadingStatusText();
+      if (!app.hardBootWatchdog) {
+        app.loadingState = 'error';
+        renderHomeFull();
+        if (!app.nativeMode && !app.player.active) toggleNativeSiteView(true);
+      }
     }
   });
 }
@@ -4179,10 +4397,58 @@ function handleBack() {
   }
 }
 
-function onKeyDown(e) {
+function showKeyDebugBadge(code, key, evType) {
+  app.lastKeyCode = code;
+  app.lastKeyType = evType;
+  try {
+    if (!document.body) return;
+    var dbg = getEl(KEY_DEBUG_ID);
+    if (!dbg) {
+      dbg = el('div', 'fs-tv-key-debug');
+      dbg.id = KEY_DEBUG_ID;
+      document.body.appendChild(dbg);
+    }
+    dbg.textContent = 'KEY: ' + String(code) + (key ? (' (' + key + ')') : '') + ' [' + evType + ']';
+    dbg.classList.add('is-visible');
+    if (app.keyDebugTimer) clearTimeout(app.keyDebugTimer);
+    app.keyDebugTimer = setTimeout(function () {
+      dbg.classList.remove('is-visible');
+    }, 2000);
+  } catch (e) {}
+}
+
+function handleHardwareKeyEvent(e, evType) {
+  if (!e || e.__fsHandled) return;
+  e.__fsHandled = true;
   var code = e.keyCode || e.which || 0;
   var key = e.key || '';
+  var now = Date.now();
+  showKeyDebugBadge(code, key, evType);
 
+  if (evType === 'keydown') {
+    app.activeDownKeys = {};
+    app.activeDownKeys[code] = now;
+    processRemoteKey(e, code, key);
+    return;
+  }
+  if (evType === 'keypress') {
+    if (code !== 13 && key !== 'Enter') return;
+    var downEnter = app.activeDownKeys[13] || 0;
+    if (downEnter && (now - downEnter) < 80) return;
+    app.activeDownKeys[13] = now;
+    processRemoteKey(e, 13, 'Enter');
+    return;
+  }
+  if (evType === 'keyup') {
+    var downAt = app.activeDownKeys[code] || 0;
+    delete app.activeDownKeys[code];
+    /* If keydown already handled this press within dedupe window, skip keyup; if Tizen swallowed keydown, execute on keyup! */
+    if (downAt && (now - downAt) < 450) return;
+    processRemoteKey(e, code, key);
+  }
+}
+
+function processRemoteKey(e, code, key) {
   if (code === 406 || key === 'ColorF3Blue') {
     var nowBlue = Date.now();
     app.blueResetCount = (nowBlue - app.blueResetAt < 2500) ? (app.blueResetCount + 1) : 1;
@@ -4194,6 +4460,19 @@ function onKeyDown(e) {
       showToast('Press Blue ' + (3 - app.blueResetCount) + ' more times to reset OTA cache', 1500);
     }
     e.preventDefault(); e.stopPropagation();
+    return;
+  }
+
+  if (code === 404 || key === 'ColorF1Green') {
+    e.preventDefault(); e.stopPropagation();
+    toggleNativeSiteView(!app.nativeMode);
+    return;
+  }
+
+  if (code === 405 || key === 'ColorF2Yellow') {
+    e.preventDefault(); e.stopPropagation();
+    if (app.nativeMode) toggleNativeSiteView(false);
+    loadHomeData(true);
     return;
   }
 
@@ -4210,7 +4489,7 @@ function onKeyDown(e) {
   if (code === 413 || key === 'MediaStop') { e.preventDefault(); e.stopPropagation(); if (app.player.active) closePlayer(); return; }
 
   var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
-  if (code === 10009 || key === 'XF86Back' || key === 'Escape' || code === 27 || ((code === 8 || key === 'Backspace') && !typing)) {
+  if (code === 10009 || code === 461 || key === 'XF86Back' || key === 'Escape' || code === 27 || ((code === 8 || key === 'Backspace') && !typing)) {
     e.preventDefault(); e.stopPropagation();
     handleBack();
     return;
@@ -4352,34 +4631,55 @@ function handleVisibilityChange() {
   }
 }
 
+function bindRemoteListeners() {
+  var targets = [window, document, document.documentElement];
+  var types = ['keydown', 'keyup', 'keypress'];
+  for (var ti = 0; ti < targets.length; ti++) {
+    var tgt = targets[ti];
+    if (!tgt || typeof tgt.addEventListener !== 'function') continue;
+    for (var ei = 0; ei < types.length; ei++) {
+      (function (evType) {
+        tgt.addEventListener(evType, function (ev) {
+          handleHardwareKeyEvent(ev, evType);
+        }, true);
+      })(types[ei]);
+    }
+  }
+}
+
 function boot() {
   if (app.booted) return;
   app.booted = true;
   loadSubPrefs();
 
-  /* Frame-0 remote control registration BEFORE any network call */
+  /* Frame-0 remote control registration & multi-target capture BEFORE any network call */
   registerTizenKeys();
-  window.addEventListener('keydown', onKeyDown, true);
+  bindRemoteListeners();
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('focus', function () {
     if (!app.focused || !app.focused.isConnected) focusCurrentView();
+    else reclaimWebViewFocus();
   });
+  window.addEventListener('load', reclaimWebViewFocus);
+  window.addEventListener('pageshow', reclaimWebViewFocus);
   document.addEventListener('focusin', function (ev) {
     if (app.nativeMode || app.turnstileActive) return;
     var host = document.getElementById('fs-app');
     if (host && ev.target && host.contains(ev.target)) {
       try { ev.target.blur(); } catch (eB) {}
-      var rt = getEl(ROOT_ID);
-      if (rt) { try { rt.focus(); } catch (eF) {} }
+      reclaimWebViewFocus();
     }
   }, true);
-  try { window.focus(); } catch (e) {}
 
   installPopupShield();
   injectStyles();
   buildShell();
   updateNavActive();
   showViewPane('home');
+
+  /* Post-navigation focus settle timers for Samsung Tizen 6.5 WebView after CDP navigation */
+  setTimeout(reclaimWebViewFocus, 250);
+  setTimeout(reclaimWebViewFocus, 1000);
 
   var hostApp = document.getElementById('fs-app');
   if (hostApp && window.MutationObserver) {
@@ -4390,7 +4690,7 @@ function boot() {
         app.domObserverTimer = null;
         if (!app.homeShelves.length) tryHarvestDomFallback();
         else disconnectDomObserver();
-      }, 200);
+      }, 150);
     });
     app.domObserver.observe(hostApp, { childList: true, subtree: true });
   }
@@ -4409,7 +4709,7 @@ function waitForReady() {
 }
 
 window.__FLYSTREAM_TV__ = {
-  version: '3.0.0',
+  version: '3.1.0',
   isChallenge: isBotChallenge,
   getState: function () {
     var vs = app.views[app.view];
@@ -4421,6 +4721,11 @@ window.__FLYSTREAM_TV__ = {
       bootInteractiveMs: app.bootInteractiveMs,
       nativeMode: app.nativeMode,
       nativeTargetPath: app.nativeTargetPath,
+      autoNativeTriggered: app.autoNativeTriggered,
+      interceptedCount: app.interceptedCount,
+      lastKeyCode: app.lastKeyCode,
+      lastKeyType: app.lastKeyType,
+      activeElementTag: document.activeElement ? document.activeElement.tagName : null,
       turnstileActive: app.turnstileActive,
       turnstileState: app.turnstileState,
       stage: app.stage,

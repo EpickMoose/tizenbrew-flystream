@@ -1,8 +1,8 @@
 {
   "name": "tizenbrew-flystream",
   "appName": "FlyStream TV",
-  "version": "3.0.0",
-  "description": "FlyStream TV v3.0.0: zero-lag 60fps hardware-tuned Samsung Tizen 6.5 (ARM Cortex-A55 / Chromium 85) cinema engine with O(1) rail navigation, view caching, lazy hls.js, and full FlyPass parity",
+  "version": "3.1.0",
+  "description": "FlyStream TV v3.1.0: 60fps Samsung Tizen 6.5 cinema engine with native WebView remote focus sync, fetch/XHR SvelteKit session capture, 4s auto-native fallback, and full FlyPass parity",
   "packageType": "mods",
   "websiteURL": "https://flystream.net",
   "main": "dist/userScript.js",
