@@ -1,9 +1,9 @@
 /*__FLYSTREAM_OTA_START__*/
-/* FlyStream TV (tizenbrew-flystream) v3.2.0
+/* FlyStream TV (tizenbrew-flystream) v4.0.0
  * Target: https://flystream.net | TizenBrew packageType: mods
  * Compatibility: ES5 / Samsung Tizen 6.5 (Chromium 85+)
  * Bundled: lazy hls.js 1.5.18 (loaded on first video playback only)
- * Built: 2026-12-30T02:23:41.331Z
+ * Built: 2026-12-30T02:53:57.868Z
  */
 (function () {
 'use strict';
@@ -11,6 +11,7 @@ if (window.top !== window) { return; }
 var __fsHost = String((window.location && window.location.hostname) || '').toLowerCase();
 if (__fsHost && !/(?:^|\.)flystream\.net$/i.test(__fsHost) && __fsHost !== '127.0.0.1' && __fsHost !== 'localhost') { return; }
 if (window.__FLYSTREAM_TV_LOADED__) { return; }
+var __FS_BUILD_META__ = { version: '4.0.0' };
 function initVendorHls() {
 if (typeof window.Hls === 'function') { return window.Hls; }
 (function () {
@@ -21,10 +22,12 @@ return window.Hls;
 }
 window.__FS_ENSURE_HLS__ = initVendorHls;
 window.initVendorHls = initVendorHls;
-/* FlyStream TV v3.2.0 - Deadlock-Free 60fps Samsung Tizen 6.5 Cinema Engine
+/* FlyStream TV v4.0.0 - Zero-Blocker Dual-Layer Samsung Tizen 6.5 (Chromium 85) Engine
  * Strict ES5 (Acorn ecmaVersion: 5 verified). Chrome-85-safe CSS only.
- * Zero MutationObservers, non-reentrant focus sync, live 250ms main-thread heartbeat,
- * delayed network probe (300ms), safe fetch/XHR capture, 3.5s auto-native fallback.
+ * Default Live Site UI (never blocks #fs-app) + Chrome-85 live CSS compat patch,
+ * permanent focus anchor, unbreakable keydown/keyup capture, key HUD + 30s live heartbeat,
+ * zero DOM observers, zero re-entrant focus traps, seamless 60fps Cinema UI auto-upgrade on HTTP 200,
+ * O(1) 2D rail focus matrix, cached views (0ms Back), lazy hls.js 1.5.18, FlyPass/MP4 parity.
  */
 
 if (window.top !== window) {
@@ -44,7 +47,7 @@ if (window.__FLYSTREAM_TV_LOADED__) {
 }
 window.__FLYSTREAM_TV_LOADED__ = true;
 
-var USER_SCRIPT_VERSION = '3.2.0';
+var USER_SCRIPT_VERSION = '4.0.0';
 var BOOT_START_MS = (window.performance && typeof window.performance.now === 'function')
   ? window.performance.now()
   : Date.now();
@@ -294,7 +297,9 @@ var ORIGIN = 'https://flystream.net';
 var ROOT_ID = 'fs-tv-root';
 var STYLE_ID = 'fs-tv-styles';
 var TOAST_ID = 'fs-tv-toast';
-var KEY_DEBUG_ID = 'fs-tv-key-debug';
+var LIVE_BAR_ID = 'fs-tv-live-bar';
+var KEY_HUD_ID = 'fs-tv-key-hud';
+var FOCUS_ANCHOR_ID = 'fs-tv-focus-anchor';
 var FOCUS_CLASS = 'fs-tv-focus';
 
 var STORE_CONTINUE = 'fs_tv_continue_v2';
@@ -352,7 +357,10 @@ var ICONS = {
 
 var app = {
   booted: false,
-  nativeMode: false,
+  uiMode: 'live',       /* live | cinema */
+  nativeMode: true,
+  userChoseLive: false,
+  cinemaReady: false,
   nativeTargetPath: '',
   autoNativeTriggered: false,
   capturedHeaders: {},
@@ -361,8 +369,10 @@ var app = {
   probeDelayTimer: null,
   bootstrapPollTimer: null,
   bootstrapPollTicks: 0,
-  heartbeatUiTimer: null,
-  heartbeatTicks: 0,
+  liveHeartbeatTimer: null,
+  liveHeartbeatTicks: 0,
+  liveHeartbeatSec: 0,
+  focusAnchorTimer: null,
   swState: 'checking',
   activeDownKeys: {},
   lastKeyCode: 0,
@@ -862,7 +872,7 @@ function stopBootstrapPoller() {
   }
 }
 
-/* Zero-lock 500ms bootstrap poller (replaces BOTH MutationObservers; auto-stops after 10s!) */
+/* Zero-lock 500ms bootstrap poller (auto-stops after 10s; checks Turnstile only, never blocks live site!) */
 function startBootstrapPoller() {
   stopBootstrapPoller();
   app.bootstrapPollTicks = 0;
@@ -878,37 +888,63 @@ function startBootstrapPoller() {
         if (hasTurnstileToken(tc)) retryAfterTurnstile();
       }
     }
-    if (!app.homeShelves.length) {
-      tryHarvestDomFallback();
-    }
-    if (app.bootstrapPollTicks >= 20 || (app.homeShelves.length && !app.turnstileActive)) {
+    if (app.bootstrapPollTicks >= 20 || (app.cinemaReady && !app.turnstileActive)) {
       stopBootstrapPoller();
     }
   }, 500);
 }
 
-function stopHeartbeatUi() {
-  if (app.heartbeatUiTimer) {
-    clearInterval(app.heartbeatUiTimer);
-    app.heartbeatUiTimer = null;
+function stopLiveHeartbeat() {
+  if (app.liveHeartbeatTimer) {
+    clearInterval(app.liveHeartbeatTimer);
+    app.liveHeartbeatTimer = null;
   }
 }
 
-function startHeartbeatUi() {
-  stopHeartbeatUi();
-  app.heartbeatTicks = 0;
-  app.heartbeatUiTimer = setInterval(function () {
-    app.heartbeatTicks += 1;
-    var hb = getEl('fs-tv-heartbeat');
-    if (hb) {
-      var sec = ((nowPerfMs() - BOOT_START_MS) / 1000).toFixed(1);
+/* 500ms non-blocking live uptime heartbeat for first 30s (60 ticks) */
+function startLiveHeartbeat() {
+  stopLiveHeartbeat();
+  app.liveHeartbeatTicks = 0;
+  function paintHeartbeat() {
+    var sec = Math.max(0, (nowPerfMs() - BOOT_START_MS) / 1000);
+    app.liveHeartbeatSec = Math.round(sec * 10) / 10;
+    var liveLabel = 'FLYSTREAM TV v' + USER_SCRIPT_VERSION + ' \u00B7 live ' + sec.toFixed(1) + 's';
+    var lhb = getEl('fs-tv-live-hb');
+    if (lhb) lhb.textContent = liveLabel;
+    var chb = getEl('fs-tv-cinema-hb');
+    if (chb) chb.textContent = 'v' + USER_SCRIPT_VERSION + ' \u00B7 live ' + Math.floor(sec) + 's';
+    var panelHb = getEl('fs-tv-heartbeat');
+    if (panelHb) {
       var act = document.activeElement ? document.activeElement.tagName : 'NONE';
-      hb.textContent = 'tick: ' + sec + 's | active: ' + act + ' | sw: ' + app.swState;
+      panelHb.textContent = 'tick: ' + sec.toFixed(1) + 's | active: ' + act + ' | sw: ' + app.swState;
     }
-    if (app.homeShelves.length || app.nativeMode || app.heartbeatTicks >= 60) {
-      stopHeartbeatUi();
+  }
+  paintHeartbeat();
+  app.liveHeartbeatTimer = setInterval(function () {
+    app.liveHeartbeatTicks += 1;
+    paintHeartbeat();
+    if (app.liveHeartbeatTicks >= 60) {
+      stopLiveHeartbeat();
     }
-  }, 250);
+  }, 500);
+}
+
+function startFocusAnchorHeartbeat() {
+  if (app.focusAnchorTimer) return;
+  app.focusAnchorTimer = setInterval(function () {
+    try {
+      if (app.turnstileActive) return;
+      var ae = document.activeElement;
+      if (!ae || ae === document.body || ae === document.documentElement) {
+        if (app.focused && app.focused.isConnected && app.focused.tagName !== 'INPUT') {
+          safeNativeFocus(app.focused);
+        } else {
+          var anchor = getEl(FOCUS_ANCHOR_ID);
+          if (anchor) safeNativeFocus(anchor);
+        }
+      }
+    } catch (e) {}
+  }, 1000);
 }
 
 function checkServiceWorkerState() {
@@ -1057,6 +1093,7 @@ function ingestInterceptedApiResponse(urlStr, data) {
     app.lastError = '';
     var wasFallback = app.loadingState === 'fallback';
     app.loadingState = 'ready';
+    app.cinemaReady = true;
     if (!app.heroItem || app.heroItem.isDomFallback || !app.heroItem.backdropPath) {
       app.heroItem = items[0];
     }
@@ -1070,6 +1107,9 @@ function ingestInterceptedApiResponse(urlStr, data) {
       }
       saveCatalogCache();
       markCatalogReady();
+      if (app.uiMode === 'live' && !app.userChoseLive && !app.player.active) {
+        switchUiMode('cinema', false);
+      }
     } else {
       var exists = false;
       for (var i = 0; i < app.homeShelves.length; i++) {
@@ -1413,7 +1453,7 @@ function sweepClickjackOverlays() {
     for (var i = kids.length - 1; i >= 0; i--) {
       var node = kids[i];
       if (!node || node.nodeType !== 1) continue;
-      if (node.id === 'fs-app' || node.id === ROOT_ID || node.id === TOAST_ID || node.id === KEY_DEBUG_ID || node.id === 'turnstile-container' || node.id === 'fs-tv-player-wrap' || node.id === 'fs-tv-drawer' || node.id === 'fs-tv-turnstile-banner' || node.id === 'fs-tv-native-return') continue;
+      if (node.id === 'fs-app' || node.id === ROOT_ID || node.id === TOAST_ID || node.id === LIVE_BAR_ID || node.id === KEY_HUD_ID || node.id === FOCUS_ANCHOR_ID || node.id === 'turnstile-container' || node.id === 'fs-tv-player-wrap' || node.id === 'fs-tv-drawer' || node.id === 'fs-tv-turnstile-banner') continue;
       var tag = node.tagName.toUpperCase();
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'VIDEO' || tag === 'IFRAME') continue;
       if (node.querySelector && node.querySelector('iframe[src*="challenges.cloudflare.com"], iframe[src*="ddos-guard"]')) continue;
@@ -1436,17 +1476,31 @@ function sweepClickjackOverlays() {
 function injectStyles() {
   if (getEl(STYLE_ID)) return;
   var css = [
-    'html, body { background: #121210 !important; color: #F2EDE4 !important; margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif !important; }',
-    'body.fs-tv-active { overflow: hidden !important; }',
-    /* Keep #fs-app mounted underneath during bootstrap so SvelteKit + Turnstile can mint real sessions! */
+    'html, body { background: #121210 !important; color: #F2EDE4 !important; margin: 0 !important; padding: 0 !important; width: 100% !important; min-height: 100vh !important; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif !important; }',
+    'body.fs-tv-active { overflow: hidden !important; height: 100% !important; }',
+    /* Cinema mode hides #fs-app; Live mode keeps #fs-app 100% visible with Chrome-85 CSS compat fixes! */
     'body.fs-tv-active #fs-app { opacity: 0.01 !important; pointer-events: none !important; position: fixed !important; top: 0 !important; left: 0 !important; width: 100% !important; height: 100% !important; z-index: 1 !important; }',
     'body.fs-tv-active.fs-tv-catalog-ready #fs-app { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }',
-    'body.fs-tv-active aside.welcome, body.fs-tv-active div.banner.info, body.fs-tv-active #fs-lang-fab { display: none !important; visibility: hidden !important; pointer-events: none !important; }',
+    '#season-snow, html.season-fx::before, html.season-fx::after, aside.welcome, div.banner.info, #fs-lang-fab, .flycast-prompt { display: none !important; visibility: hidden !important; pointer-events: none !important; animation: none !important; }',
     'body.fs-tv-active #fs-app *, body.fs-tv-active canvas { animation: none !important; }',
-    'html.season-fx::before, html.season-fx::after { display: none !important; animation: none !important; }',
+    /* Chromium 85 compatibility patches for live flystream.net SvelteKit stylesheets */
+    'body.fs-tv-live-mode { min-height: 100vh !important; overflow-x: hidden !important; overflow-y: auto !important; }',
+    'body.fs-tv-live-mode .sheet { top: 0 !important; right: 0 !important; bottom: 0 !important; left: 0 !important; }',
+    'body.fs-tv-live-mode .sheet .card { max-height: 90vh !important; }',
+    'body.fs-tv-live-mode .top > * { pointer-events: auto !important; }',
+    'body.fs-tv-live-mode .face svg, body.fs-tv-live-mode .face img { width: 100%; height: 100%; object-fit: cover; display: block; }',
+    'body.fs-tv-live-mode .choice-pills .pill { flex: 1; padding-left: 10px; padding-right: 10px; }',
+    'body.fs-tv-live-mode .pm { background: #1C1B18 !important; color: #F2EDE4 !important; border: 1px solid rgba(242,237,228,0.22) !important; }',
     'body.fs-tv-native-nav .' + FOCUS_CLASS + ' { outline: 4px solid #D9A441 !important; outline-offset: 2px !important; position: relative !important; z-index: 2147483600 !important; }',
-    '.fs-tv-key-debug { position: fixed; top: 14px; left: 18px; z-index: 2147483645; background: rgba(18,18,16,0.92); color: #D9A441; border: 1px solid #D9A441; padding: 5px 12px; font-family: Consolas, "Courier New", monospace; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; pointer-events: none; display: none; }',
-    '.fs-tv-key-debug.is-visible { display: block; }',
+    /* Non-blocking top-right Live Bar & bottom-left Key HUD */
+    '.fs-tv-live-bar { position: fixed; top: 14px; right: 20px; z-index: 2147483635; background: rgba(18,18,16,0.94); color: #F2EDE4; border: 1px solid rgba(217,164,65,0.65); padding: 8px 14px; display: flex; flex-direction: row; align-items: center; }',
+    '.fs-tv-live-bar.is-hidden { display: none !important; }',
+    '.fs-tv-live-hb { font-family: Consolas, "Courier New", monospace; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; color: #D9A441; margin-right: 14px; white-space: nowrap; }',
+    '.fs-tv-live-btn { background: #D9A441; color: #121210; border: 1px solid #F2EDE4; padding: 6px 14px; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 14px; font-weight: 700; cursor: pointer; white-space: nowrap; }',
+    '.fs-tv-cinema-hb { font-family: Consolas, "Courier New", monospace; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; color: #D9A441; border: 1px solid rgba(217,164,65,0.45); padding: 5px 10px; margin-left: 16px; white-space: nowrap; }',
+    '.fs-tv-key-hud { position: fixed; left: 20px; bottom: 20px; z-index: 2147483645; background: rgba(18,18,16,0.94); color: #D9A441; border: 1px solid #D9A441; padding: 6px 14px; font-family: Consolas, "Courier New", monospace; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; pointer-events: none; display: none; }',
+    '.fs-tv-key-hud.is-visible { display: block; }',
+    '.fs-tv-focus-anchor { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0.01; border: 0; padding: 0; background: transparent; pointer-events: none; }',
     '#' + ROOT_ID + ' { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 2147483000; background: #121210; color: #F2EDE4; display: flex; flex-direction: column; overflow: hidden; outline: none; }',
     '#' + ROOT_ID + '.is-hidden { display: none !important; }',
     /* Top Navigation Bar (Fixed 76px) */
@@ -1640,6 +1694,18 @@ function buildShell() {
       links.appendChild(btn);
     })(navItems[i], i);
   }
+  var liveBtn = makeButton('fs-tv-nav-btn', 'external', 'Live Site', function () {
+    switchUiMode('live', true);
+  });
+  liveBtn.id = 'fs-tv-live-toggle';
+  liveBtn.setAttribute('data-view', 'live-toggle');
+  app.navNodes.push(liveBtn);
+  links.appendChild(liveBtn);
+
+  var cinemaHb = el('span', 'fs-tv-cinema-hb', 'v' + USER_SCRIPT_VERSION + ' \u00B7 live 0s');
+  cinemaHb.id = 'fs-tv-cinema-hb';
+  links.appendChild(cinemaHb);
+
   nav.appendChild(links);
 
   var main = el('main', 'fs-tv-main');
@@ -1653,11 +1719,37 @@ function buildShell() {
 
   root.appendChild(nav);
   root.appendChild(main);
+  /* Default boot starts HIDDEN in Live Site UI so #fs-app is NEVER blocked! */
+  root.classList.add('is-hidden');
   document.body.appendChild(root);
-  document.body.tabIndex = 0;
-  root.tabIndex = 0;
-  document.body.classList.add('fs-tv-active');
-  reclaimWebViewFocus();
+
+  /* Permanent focus anchor button so Tizen 6.5 WebEngine always holds a real interactive focus target */
+  if (!getEl(FOCUS_ANCHOR_ID)) {
+    var anchor = el('button', 'fs-tv-focus-anchor');
+    anchor.id = FOCUS_ANCHOR_ID;
+    anchor.type = 'button';
+    anchor.tabIndex = 0;
+    anchor.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(anchor);
+  }
+
+  /* Non-blocking top-right Live Cinema Bar */
+  if (!getEl(LIVE_BAR_ID)) {
+    var bar = el('div', 'fs-tv-live-bar');
+    bar.id = LIVE_BAR_ID;
+    var hbSpan = el('span', 'fs-tv-live-hb', 'FLYSTREAM TV v' + USER_SCRIPT_VERSION + ' \u00B7 live 0.0s');
+    hbSpan.id = 'fs-tv-live-hb';
+    bar.appendChild(hbSpan);
+    var cinBtn = makeButton('fs-tv-live-btn', null, 'Cinema UI', function () {
+      switchUiMode('cinema', true);
+    });
+    cinBtn.id = 'fs-tv-cinema-toggle';
+    bar.appendChild(cinBtn);
+    document.body.appendChild(bar);
+  }
+
+  document.body.classList.add('fs-tv-live-mode');
+  document.body.classList.add('fs-tv-native-nav');
   return root;
 }
 
@@ -2121,7 +2213,7 @@ function buildStatePanelBlock(isError) {
   tel.id = 'fs-tv-telemetry';
   panel.appendChild(tel);
 
-  var hb = el('div', 'fs-tv-state-code', 'tick: 0.0s | active: ' + (document.activeElement ? document.activeElement.tagName : 'NONE') + ' | sw: ' + app.swState);
+  var hb = el('div', 'fs-tv-state-code', 'tick: ' + app.liveHeartbeatSec.toFixed(1) + 's | active: ' + (document.activeElement ? document.activeElement.tagName : 'NONE') + ' | sw: ' + app.swState);
   hb.id = 'fs-tv-heartbeat';
   hb.style.marginTop = '-18px';
   hb.style.color = '#9C968B';
@@ -2702,20 +2794,12 @@ function armHardBootWatchdog() {
   clearHardBootWatchdog();
   app.hardBootWatchdog = setTimeout(function () {
     app.hardBootWatchdog = null;
-    if (app.homeShelves.length) return;
-    if (tryHarvestDomFallback()) return;
-    app.loadingState = 'error';
-    app.stage = 'Auto-Native fallback (3.5s)';
-    if (!app.lastError) app.lastError = 'No /api/tmdb 200 within 3.5s';
-    app.autoNativeTriggered = true;
-    renderHomeFull();
-    /* Automatically switch into Native Site View with D-pad focus rings so user is never trapped! */
-    if (!app.nativeMode && !app.player.active) {
-      toggleNativeSiteView(true);
-      var tc = document.getElementById('turnstile-container');
-      if (tc && hasTurnstileWidget(tc)) setTurnstileVisible(true);
-    }
-  }, 3500);
+    if (app.cinemaReady) return;
+    app.loadingState = 'idle';
+    app.stage = 'Live Site active (waiting for session)';
+    updateLoadingStatusText();
+    /* Never trap the user on a loading overlay — keep Live Site UI visible & interactive! */
+  }, 4000);
 }
 
 function upsertHomeShelfData(key, title, items) {
@@ -2723,6 +2807,7 @@ function upsertHomeShelfData(key, title, items) {
   clearHardBootWatchdog();
   disconnectDomObserver();
   markCatalogReady();
+  app.cinemaReady = true;
   var found = false;
   for (var i = 0; i < app.homeShelves.length; i++) {
     if (app.homeShelves[i].key === key) {
@@ -2741,6 +2826,7 @@ function applyCachedCatalogToHome(cached, sourceLabel) {
   clearHardBootWatchdog();
   disconnectDomObserver();
   markCatalogReady();
+  app.cinemaReady = true;
   app.heroItem = cached.hero || (cached.shelves[0] && cached.shelves[0].items[0]) || null;
   app.homeShelves = [];
   for (var i = 0; i < cached.shelves.length; i++) {
@@ -2783,41 +2869,43 @@ function loadHomeData(isRetry) {
     app.heroItem = null;
     app.turnstileState = 'idle';
     app.loadingState = 'loading';
+    app.cinemaReady = false;
     app.autoNativeTriggered = false;
-    renderHomeFull();
-    startHeartbeatUi();
+    if (app.uiMode === 'cinema') renderHomeFull();
+    startLiveHeartbeat();
   }
 
-  /* Path 0 (Warm Boot <30ms): localStorage 6-hour catalog cache */
+  /* Path 0 (Warm Boot <150ms): fresh 6-hour localStorage catalog cache -> instant Cinema UI! */
   var hydratedFromCache = false;
   if (!isRetry && !app.homeShelves.length) {
     var cached = readCatalogCache(false);
     if (cached) {
       hydratedFromCache = true;
       applyCachedCatalogToHome(cached, 'cache');
+      if (!app.userChoseLive && !app.player.active) {
+        switchUiMode('cinema', false);
+      }
     }
   }
 
-  /* Path 1 (Cold Boot 0ms): Inline SSR payload + already-hydrated #fs-app DOM links */
+  /* Path 1 (No cache): stay visibly in Live Site UI (#fs-app never blocked!); only probe API quietly in background! */
   if (!app.homeShelves.length) {
     app.loadingState = 'loading';
     armHardBootWatchdog();
-    setBootStage('[1/3] Reading SSR catalog...');
+    setBootStage('Live Site active — checking Cinema API in background...');
     var ssrItems = extractSsrCatalog();
     if (ssrItems.length) {
       app.heroItem = ssrItems[0];
       app.loadingState = 'ready';
+      app.cinemaReady = true;
       markInteractive('ssr');
       upsertHomeShelfData('ssr-featured', 'Featured Tonight', ssrItems);
       setBootStage('[3/3] Rendering shelves...');
-    } else if (tryHarvestDomFallback()) {
-      setBootStage('[3/3] Rendering shelves...');
-    } else if (!app.views.home.mounted) {
-      renderHomeFull();
+      if (!app.userChoseLive && !app.player.active) switchUiMode('cinema', false);
     }
   }
 
-  /* Path 2 (Delayed Staggered API): delay first probe by 300ms AFTER initial paint & heartbeat ticks! */
+  /* Path 2 (Delayed Staggered Background API): 300ms after paint & initial ticks */
   var restFeeds = [
     { key: 'trending-tv', title: 'Trending Series', path: '/api/tmdb/trending/tv/day', type: 'tv', params: { language: 'en-US', page: '1' } },
     { key: 'popular-movie', title: 'Popular Films', path: '/api/tmdb/movie/popular', type: 'movie', params: { language: 'en-US', page: '1' } },
@@ -2847,7 +2935,7 @@ function loadHomeData(isRetry) {
   function runFirstProbe() {
     if (app.apiProbeInFlight) return;
     app.apiProbeInFlight = true;
-    setBootStage('[2/3] Probing /api/tmdb/trending/movie/day...');
+    setBootStage('Background check: /api/tmdb/trending/movie/day...');
     apiFetch('/api/tmdb/trending/movie/day', { language: 'en-US', page: '1' }, !hydratedFromCache, 2800).then(function (res) {
       app.apiProbeInFlight = false;
       if (res.ok) {
@@ -2855,12 +2943,13 @@ function loadHomeData(isRetry) {
         if (probeItems.length) {
           var wasFallback = app.loadingState === 'fallback';
           app.loadingState = 'ready';
+          app.cinemaReady = true;
           if (!app.heroItem || app.heroItem.isDomFallback || !app.heroItem.backdropPath) {
             app.heroItem = probeItems[0];
           }
           markInteractive('api');
           markCatalogReady();
-          setBootStage('[3/3] Rendering shelves (HTTP 200)...');
+          setBootStage('[3/3] Cinema UI ready (HTTP 200)');
           if (wasFallback) {
             app.homeShelves = [{ key: 'trending-movie', title: 'Trending Films', items: probeItems }];
             renderHomeFull();
@@ -2868,31 +2957,24 @@ function loadHomeData(isRetry) {
             upsertHomeShelfData('trending-movie', 'Trending Films', probeItems);
           }
           saveCatalogCache();
+          if (app.uiMode === 'live' && !app.userChoseLive && !app.player.active) {
+            switchUiMode('cinema', false);
+          }
           app.shelfQueueTimer = setTimeout(function () {
             loadRemainingSequentially(0);
           }, 140);
           return;
         }
       }
-      if (!app.homeShelves.length && !tryHarvestDomFallback()) {
-        app.stage = 'Waiting for SvelteKit session (auto-native at 3.5s)';
+      if (!app.cinemaReady) {
+        app.loadingState = 'idle';
+        app.stage = 'Live Site active (waiting for session)';
         updateLoadingStatusText();
-        if (!app.hardBootWatchdog) {
-          app.loadingState = 'error';
-          app.autoNativeTriggered = true;
-          renderHomeFull();
-          if (!app.nativeMode && !app.player.active) toggleNativeSiteView(true);
-        }
       }
     });
   }
 
-  if (hydratedFromCache) {
-    app.probeDelayTimer = setTimeout(runFirstProbe, 500);
-  } else {
-    setBootStage('[1/3] Ready — probing catalog in 300ms...');
-    app.probeDelayTimer = setTimeout(runFirstProbe, 300);
-  }
+  app.probeDelayTimer = setTimeout(runFirstProbe, hydratedFromCache ? 500 : 300);
 }
 
 function loadCategoryFeeds(feeds, targetProp, viewName, kicker) {
@@ -3042,44 +3124,55 @@ function navigateTo(view, clearStack) {
   }
 }
 
-function toggleNativeSiteView(enableNative, targetPath) {
-  app.nativeMode = !!enableNative;
+function switchUiMode(mode, isUserAction) {
   var root = getEl(ROOT_ID);
-  var ret = getEl('fs-tv-native-return');
-  if (app.nativeMode) {
-    document.body.classList.remove('fs-tv-active');
-    document.body.classList.add('fs-tv-native-nav');
-    if (root) root.classList.add('is-hidden');
-    if (!ret) {
-      ret = makeButton('fs-tv-native-return', 'refresh', 'TV UI', function () {
-        toggleNativeSiteView(false);
-      });
-      ret.id = 'fs-tv-native-return';
-      document.body.appendChild(ret);
-    }
-    if (targetPath) {
-      app.nativeTargetPath = targetPath;
-      try {
-        var host = String((window.location && window.location.hostname) || '').toLowerCase();
-        if (/(?:^|\.)flystream\.net$/i.test(host)) {
-          var existingLink = document.querySelector('#fs-app a[href="' + targetPath + '"]');
-          if (existingLink) existingLink.click();
-          else window.location.href = targetPath;
-        } else if (window.history && typeof window.history.pushState === 'function') {
-          window.history.pushState({}, '', targetPath);
-        }
-      } catch (eNav) {}
-    }
-    showToast('Native FlyStream view active (D-pad enabled)', 2000);
-    focusCurrentView();
-  } else {
+  var liveBar = getEl(LIVE_BAR_ID);
+  if (mode === 'cinema') {
+    app.uiMode = 'cinema';
+    app.nativeMode = false;
+    if (isUserAction) app.userChoseLive = false;
+    document.body.classList.remove('fs-tv-live-mode');
     document.body.classList.remove('fs-tv-native-nav');
     document.body.classList.add('fs-tv-active');
-    suppressHostParasites();
+    if (app.cinemaReady) document.body.classList.add('fs-tv-catalog-ready');
     if (root) root.classList.remove('is-hidden');
-    if (ret && ret.parentNode) ret.parentNode.removeChild(ret);
+    if (liveBar) liveBar.classList.add('is-hidden');
+    suppressHostParasites();
+    var vs = app.views[app.view];
+    if (vs && !vs.mounted && app.view === 'home') renderHomeFull();
     focusCurrentView();
+    if (isUserAction) showToast('Cinema UI active (Green: Live Site)', 1600);
+  } else {
+    if (app.player.active) closePlayer({ skipRestore: true });
+    app.uiMode = 'live';
+    app.nativeMode = true;
+    if (isUserAction) app.userChoseLive = true;
+    document.body.classList.remove('fs-tv-active');
+    document.body.classList.remove('fs-tv-catalog-ready');
+    document.body.classList.add('fs-tv-live-mode');
+    document.body.classList.add('fs-tv-native-nav');
+    if (root) root.classList.add('is-hidden');
+    if (liveBar) liveBar.classList.remove('is-hidden');
+    focusCurrentView();
+    if (isUserAction) showToast('Live Site UI active (Green: Cinema UI)', 1600);
   }
+}
+
+function toggleNativeSiteView(enableNative, targetPath) {
+  if (enableNative && targetPath) {
+    app.nativeTargetPath = targetPath;
+    try {
+      var host = String((window.location && window.location.hostname) || '').toLowerCase();
+      if (/(?:^|\.)flystream\.net$/i.test(host)) {
+        var existingLink = document.querySelector('#fs-app a[href="' + targetPath + '"]');
+        if (existingLink) existingLink.click();
+        else window.location.href = targetPath;
+      } else if (window.history && typeof window.history.pushState === 'function') {
+        window.history.pushState({}, '', targetPath);
+      }
+    } catch (eNav) {}
+  }
+  switchUiMode(enableNative ? 'live' : 'cinema', true);
 }
 
 /* ============================================================================
@@ -4257,14 +4350,16 @@ function seekBy(stepSec) {
  * ========================================================================== */
 function getNativeCandidates() {
   var scope = document.getElementById('fs-app') || document.body;
-  var nodes = scope.querySelectorAll('a[href], button:not([disabled]), input:not([type="hidden"])');
+  var nodes = scope.querySelectorAll('a[href], button:not([disabled]), input:not([type="hidden"]), [role="button"], summary, [tabindex="0"]');
   var out = [];
   for (var i = 0; i < nodes.length; i++) {
-    var r = nodes[i].getBoundingClientRect();
-    if (r.width >= 2 && r.height >= 2) out.push(nodes[i]);
+    var n = nodes[i];
+    if (n.id === FOCUS_ANCHOR_ID) continue;
+    var r = n.getBoundingClientRect();
+    if (r.width >= 2 && r.height >= 2) out.push(n);
   }
-  var retBtn = getEl('fs-tv-native-return');
-  if (retBtn) out.push(retBtn);
+  var cinBtn = getEl('fs-tv-cinema-toggle');
+  if (cinBtn && cinBtn.offsetParent !== null) out.push(cinBtn);
   return out;
 }
 
@@ -4416,7 +4511,24 @@ function handleBack() {
     return;
   }
   if (app.turnstileActive) { setTurnstileVisible(false); return; }
-  if (app.nativeMode) { toggleNativeSiteView(false); return; }
+  if (app.uiMode === 'live') {
+    if (app.cinemaReady) { switchUiMode('cinema', true); return; }
+    var nowLive = Date.now();
+    if (app.backExitArmedAt && nowLive - app.backExitArmedAt < 3000) {
+      app.backExitArmedAt = 0;
+      try {
+        if (window.tizen && window.tizen.application) {
+          window.tizen.application.getCurrentApplication().exit();
+          return;
+        }
+      } catch (eL) {}
+      showToast('Exiting FlyStream TV', 1400);
+    } else {
+      app.backExitArmedAt = nowLive;
+      showToast('Press Back again to exit', 2600);
+    }
+    return;
+  }
   if (app.player.drawerOpen) { closeSettingsDrawer(); return; }
   if (app.player.upNextVisible) { hideUpNextCard(true); return; }
   if (app.player.active) { closePlayer(); return; }
@@ -4446,54 +4558,58 @@ function handleBack() {
   }
 }
 
-function showKeyDebugBadge(code, key, evType) {
+function showKeyHud(code, key, evType) {
   app.lastKeyCode = code;
   app.lastKeyType = evType;
   try {
     if (!document.body) return;
-    var dbg = getEl(KEY_DEBUG_ID);
-    if (!dbg) {
-      dbg = el('div', 'fs-tv-key-debug');
-      dbg.id = KEY_DEBUG_ID;
-      document.body.appendChild(dbg);
+    var hud = getEl(KEY_HUD_ID);
+    if (!hud) {
+      hud = el('div', 'fs-tv-key-hud');
+      hud.id = KEY_HUD_ID;
+      document.body.appendChild(hud);
     }
-    dbg.textContent = 'KEY: ' + String(code) + (key ? (' (' + key + ')') : '') + ' [' + evType + ']';
-    dbg.classList.add('is-visible');
+    hud.textContent = 'v' + USER_SCRIPT_VERSION + ' | KEY: ' + String(code) + ' | ' + (app.uiMode === 'cinema' ? 'CINEMA' : 'LIVE');
+    hud.classList.add('is-visible');
     if (app.keyDebugTimer) clearTimeout(app.keyDebugTimer);
     app.keyDebugTimer = setTimeout(function () {
-      dbg.classList.remove('is-visible');
+      hud.classList.remove('is-visible');
     }, 2000);
   } catch (e) {}
 }
 
 function handleHardwareKeyEvent(e, evType) {
-  if (!e || e.__fsHandled) return;
-  e.__fsHandled = true;
-  var code = e.keyCode || e.which || 0;
-  var key = e.key || '';
-  var now = Date.now();
-  showKeyDebugBadge(code, key, evType);
+  try {
+    if (!e || e.__fsHandled) return;
+    e.__fsHandled = true;
+    var code = e.keyCode || e.which || 0;
+    var key = e.key || '';
+    var now = Date.now();
+    showKeyHud(code, key, evType);
 
-  if (evType === 'keydown') {
-    app.activeDownKeys = {};
-    app.activeDownKeys[code] = now;
-    processRemoteKey(e, code, key);
-    return;
-  }
-  if (evType === 'keypress') {
-    if (code !== 13 && key !== 'Enter') return;
-    var downEnter = app.activeDownKeys[13] || 0;
-    if (downEnter && (now - downEnter) < 80) return;
-    app.activeDownKeys[13] = now;
-    processRemoteKey(e, 13, 'Enter');
-    return;
-  }
-  if (evType === 'keyup') {
-    var downAt = app.activeDownKeys[code] || 0;
-    delete app.activeDownKeys[code];
-    /* If keydown already handled this press within dedupe window, skip keyup; if Tizen swallowed keydown, execute on keyup! */
-    if (downAt && (now - downAt) < 450) return;
-    processRemoteKey(e, code, key);
+    if (evType === 'keydown') {
+      app.activeDownKeys = {};
+      app.activeDownKeys[code] = now;
+      processRemoteKey(e, code, key);
+      return;
+    }
+    if (evType === 'keypress') {
+      if (code !== 13 && key !== 'Enter' && key !== 'Select') return;
+      var downEnter = app.activeDownKeys[13] || 0;
+      if (downEnter && (now - downEnter) < 80) return;
+      app.activeDownKeys[13] = now;
+      processRemoteKey(e, 13, 'Enter');
+      return;
+    }
+    if (evType === 'keyup') {
+      var downAt = app.activeDownKeys[code] || 0;
+      delete app.activeDownKeys[code];
+      /* If keydown already handled this press within dedupe window, skip keyup; if Tizen swallowed keydown, execute on keyup! */
+      if (downAt && (now - downAt) < 450) return;
+      processRemoteKey(e, code, key);
+    }
+  } catch (errKey) {
+    /* Unbreakable key handler guard: never let a UI error kill remote navigation! */
   }
 }
 
@@ -4514,18 +4630,17 @@ function processRemoteKey(e, code, key) {
 
   if (code === 404 || key === 'ColorF1Green') {
     e.preventDefault(); e.stopPropagation();
-    toggleNativeSiteView(!app.nativeMode);
+    switchUiMode(app.uiMode === 'cinema' ? 'live' : 'cinema', true);
     return;
   }
 
   if (code === 405 || key === 'ColorF2Yellow') {
     e.preventDefault(); e.stopPropagation();
-    if (app.nativeMode) toggleNativeSiteView(false);
     loadHomeData(true);
     return;
   }
 
-  if ((code === 403 || key === 'ColorF0Red') && !app.player.active && !app.nativeMode) {
+  if ((code === 403 || key === 'ColorF0Red') && !app.player.active && app.uiMode === 'cinema') {
     e.preventDefault(); e.stopPropagation();
     navigateTo('search', false);
     return;
@@ -4556,7 +4671,7 @@ function processRemoteKey(e, code, key) {
       document.activeElement.blur();
       if (sv) sv.inNav = true;
       setFocusNode(app.navNodes[app.navIndex] || app.navNodes[0], false);
-    } else if (code === 13 || key === 'Enter') {
+    } else if (code === 13 || key === 'Enter' || key === 'Select') {
       e.preventDefault(); e.stopPropagation();
       if (app.searchTimer) { clearTimeout(app.searchTimer); app.searchTimer = null; }
       var qVal = String(document.activeElement.value || '');
@@ -4574,7 +4689,7 @@ function processRemoteKey(e, code, key) {
   else if (code === 38 || key === 'ArrowUp') dir = 'up';
   else if (code === 39 || key === 'ArrowRight') dir = 'right';
   else if (code === 40 || key === 'ArrowDown') dir = 'down';
-  var isEnter = (code === 13 || key === 'Enter');
+  var isEnter = (code === 13 || key === 'Enter' || key === 'Select');
   if (!dir && !isEnter) return;
 
   e.preventDefault(); e.stopPropagation();
@@ -4597,7 +4712,11 @@ function processRemoteKey(e, code, key) {
       return;
     }
     if (!app.focused || !app.focused.isConnected) { focusCurrentView(); return; }
-    if (app.focused.tagName === 'INPUT') { activateSearchVoice(app.focused); return; }
+    if (app.focused.tagName === 'INPUT') {
+      if (app.uiMode === 'cinema') activateSearchVoice(app.focused);
+      else safeNativeFocus(app.focused);
+      return;
+    }
     app.focused.click();
     return;
   }
@@ -4608,7 +4727,7 @@ function processRemoteKey(e, code, key) {
     return;
   }
 
-  if (app.nativeMode) {
+  if (app.uiMode === 'live' || app.nativeMode) {
     var natList = getNativeCandidates();
     if (!natList.length) return;
     var nxtNat = findGeometricNext(app.focused, dir, natList);
@@ -4714,12 +4833,11 @@ function boot() {
   updateNavActive();
   showViewPane('home');
 
-  /* Single gentle post-navigation focus sync for Tizen 6.5 WebView */
-  setTimeout(reclaimWebViewFocus, 180);
-
-  /* Live 250ms main-thread heartbeat + 500ms bounded bootstrap poller (ZERO MutationObservers!) */
-  startHeartbeatUi();
+  /* Start in Live Site UI with immediate D-pad focus & permanent focus anchor */
+  startLiveHeartbeat();
+  startFocusAnchorHeartbeat();
   startBootstrapPoller();
+  focusCurrentView();
   app.sweepTimer = setInterval(sweepClickjackOverlays, 6000);
   loadHomeData(false);
 }
@@ -4733,7 +4851,7 @@ function waitForReady() {
 }
 
 window.__FLYSTREAM_TV__ = {
-  version: '3.2.0',
+  version: '4.0.0',
   isChallenge: isBotChallenge,
   getState: function () {
     var vs = app.views[app.view];
@@ -4741,13 +4859,17 @@ window.__FLYSTREAM_TV__ = {
     return {
       version: USER_SCRIPT_VERSION,
       booted: app.booted,
+      uiMode: app.uiMode,
+      cinemaReady: app.cinemaReady,
       bootSource: app.bootSource,
       bootInteractiveMs: app.bootInteractiveMs,
       nativeMode: app.nativeMode,
       nativeTargetPath: app.nativeTargetPath,
       autoNativeTriggered: app.autoNativeTriggered,
       interceptedCount: app.interceptedCount,
-      heartbeatTicks: app.heartbeatTicks,
+      liveHeartbeatTicks: app.liveHeartbeatTicks,
+      heartbeatTicks: app.liveHeartbeatTicks,
+      hasFocusAnchor: !!getEl(FOCUS_ANCHOR_ID),
       swState: app.swState,
       mutationObservers: 0,
       lastKeyCode: app.lastKeyCode,
@@ -4780,7 +4902,10 @@ window.__FLYSTREAM_TV__ = {
       dpadMoves: app.metrics.dpadMoves,
       seekCommitCount: app.metrics.seekCommitCount,
       bootSource: app.bootSource,
-      bootInteractiveMs: app.bootInteractiveMs
+      bootInteractiveMs: app.bootInteractiveMs,
+      uiMode: app.uiMode,
+      cinemaReady: app.cinemaReady,
+      liveHeartbeatTicks: app.liveHeartbeatTicks
     };
   },
   getPlayerState: function () {

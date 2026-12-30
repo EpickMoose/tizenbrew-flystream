@@ -32,6 +32,7 @@ const output = [
   `var __fsHost = String((window.location && window.location.hostname) || '').toLowerCase();`,
   `if (__fsHost && !/(?:^|\\.)flystream\\.net$/i.test(__fsHost) && __fsHost !== '127.0.0.1' && __fsHost !== 'localhost') { return; }`,
   `if (window.__FLYSTREAM_TV_LOADED__) { return; }`,
+  `var __FS_BUILD_META__ = { version: '${pkg.version}' };`,
   `function initVendorHls() {`,
   `if (typeof window.Hls === 'function') { return window.Hls; }`,
   `(function () {`,
