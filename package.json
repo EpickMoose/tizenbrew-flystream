@@ -1,8 +1,8 @@
 {
   "name": "tizenbrew-flystream",
   "appName": "FlyStream TV",
-  "version": "4.0.0",
-  "description": "FlyStream TV v4.0.0: Zero-Blocker Dual-Layer live Tizen 6.5 (Chromium 85) engine with instant D-pad on live flystream.net, Chrome-85 CSS compat patch, seamless 60fps Cinema UI, permanent focus anchor, and full FlyPass/HLS/MP4 parity",
+  "version": "5.0.0",
+  "description": "FlyStream TV v5.0.0: 60fps Obsidian Liquid Glass Tizen 6.5 (Chromium 85) engine with sealed live web playback, automatic web-player adoption, zero dual-DOM lag, GPU spring animations, and full FlyPass/HLS/MP4 parity",
   "packageType": "mods",
   "websiteURL": "https://flystream.net",
   "main": "dist/userScript.js",
