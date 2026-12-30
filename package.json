@@ -1,8 +1,8 @@
 {
   "name": "tizenbrew-flystream",
   "appName": "FlyStream TV",
-  "version": "3.1.0",
-  "description": "FlyStream TV v3.1.0: 60fps Samsung Tizen 6.5 cinema engine with native WebView remote focus sync, fetch/XHR SvelteKit session capture, 4s auto-native fallback, and full FlyPass parity",
+  "version": "3.2.0",
+  "description": "FlyStream TV v3.2.0: deadlock-free 60fps Samsung Tizen 6.5 cinema engine with zero MutationObservers, non-reentrant focus sync, live 250ms heartbeat, safe fetch/XHR capture, and 3.5s auto-native fallback",
   "packageType": "mods",
   "websiteURL": "https://flystream.net",
   "main": "dist/userScript.js",
