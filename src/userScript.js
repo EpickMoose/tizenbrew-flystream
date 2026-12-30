@@ -1,8 +1,7 @@
-/* FlyStream TV v5.0.0 - Obsidian Liquid Glass Samsung Tizen 6.5 (Chromium 85) Engine
+/* FlyStream TV v6.0.0 - Lightning 60fps Obsidian Liquid Glass Samsung Tizen 6.5 Engine
  * Strict ES5 (Acorn ecmaVersion: 5 verified). Chrome-85-safe GPU-composited CSS only.
- * Dual-Layer Live + 60fps Liquid Glass Cinema UI (zero dual-DOM lag, transform/opacity springs),
- * sealed live web playback pipeline (TurnstileFresh/FlyGuardFresh/FlyGuardSeal + busy polling),
- * automatic web-player adoption fallback, permanent focus anchor, zero DOM observers.
+ * 100% Cinema UI lock (stale-while-revalidate + skeleton cold boot), zero double-toggle keys,
+ * ultra-soft Apple-TV glides, sliding glass nav pill, deferred native focus, off-screen culling.
  */
 
 if (window.top !== window) {
@@ -22,7 +21,7 @@ if (window.__FLYSTREAM_TV_LOADED__) {
 }
 window.__FLYSTREAM_TV_LOADED__ = true;
 
-var USER_SCRIPT_VERSION = '5.0.0';
+var USER_SCRIPT_VERSION = '6.0.0';
 var BOOT_START_MS = (window.performance && typeof window.performance.now === 'function')
   ? window.performance.now()
   : Date.now();
@@ -332,8 +331,8 @@ var ICONS = {
 
 var app = {
   booted: false,
-  uiMode: 'live',       /* live | cinema */
-  nativeMode: true,
+  uiMode: 'cinema',     /* cinema | live (100% Cinema UI lock unless user presses Live/Green) */
+  nativeMode: false,
   userChoseLive: false,
   cinemaReady: false,
   nativeTargetPath: '',
@@ -344,10 +343,11 @@ var app = {
   probeDelayTimer: null,
   bootstrapPollTimer: null,
   bootstrapPollTicks: 0,
-  liveHeartbeatTimer: null,
-  liveHeartbeatTicks: 0,
-  liveHeartbeatSec: 0,
   focusAnchorTimer: null,
+  focusDeferTimer: null,
+  isInputFocused: false,
+  navPillEl: null,
+  navPillMetrics: null,
   swState: 'checking',
   activeDownKeys: {},
   debugHudEnabled: false,
@@ -415,6 +415,7 @@ var app = {
     adoptedMode: false,
     adoptPollTimer: null,
     adoptListeners: null,
+    lastPlayToggleAt: 0,
     sessionToken: 0,
     sessionId: '',
     item: null,
@@ -514,13 +515,30 @@ function makeIcon(name) {
   return span;
 }
 
+function stopEvt(e) {
+  if (!e) return;
+  if (typeof e.preventDefault === 'function') e.preventDefault();
+  if (typeof e.stopPropagation === 'function') e.stopPropagation();
+  if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+}
+
 function makeButton(className, iconName, label, onClick) {
   var btn = el('button', className);
   btn.type = 'button';
   btn.setAttribute('data-nav', '1');
   if (iconName) btn.appendChild(makeIcon(iconName));
   if (label) btn.appendChild(el('span', 'fs-tv-btn-label', label));
-  if (typeof onClick === 'function') btn.addEventListener('click', onClick);
+  if (typeof onClick === 'function') {
+    btn.addEventListener('click', function (ev) {
+      var now = Date.now();
+      if (btn.__fsLastClickAt && (now - btn.__fsLastClickAt) < 250) {
+        stopEvt(ev);
+        return;
+      }
+      btn.__fsLastClickAt = now;
+      onClick(ev);
+    });
+  }
   return btn;
 }
 
@@ -878,17 +896,8 @@ function startBootstrapPoller() {
   }, 500);
 }
 
-function stopLiveHeartbeat() {
-  if (app.liveHeartbeatTimer) {
-    clearInterval(app.liveHeartbeatTimer);
-    app.liveHeartbeatTimer = null;
-  }
-}
-
-/* Heartbeat loop removed in v5.0.0 to eliminate continuous 500ms compositor repaints on Mali-G52 GPU */
-function startLiveHeartbeat() {
-  stopLiveHeartbeat();
-}
+function stopLiveHeartbeat() {}
+function startLiveHeartbeat() {}
 
 function startFocusAnchorHeartbeat() {
   if (app.focusAnchorTimer) return;
@@ -1477,9 +1486,10 @@ function injectStyles() {
     '.fs-tv-brand-pill { pointer-events: auto; height: 50px; padding: 0 22px; border-radius: 999px; background: linear-gradient(155deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0.04) 50%, rgba(10,14,22,0.78) 100%); border: 1px solid rgba(255,255,255,0.18); display: flex; flex-direction: row; align-items: center; }',
     '.fs-tv-brand-dot { width: 10px; height: 10px; border-radius: 999px; background: #7CC4FF; margin-right: 10px; }',
     '.fs-tv-brand { font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: #F4F7FC; }',
-    '.fs-tv-nav-links { pointer-events: auto; height: 56px; padding: 5px; box-sizing: border-box; border-radius: 999px; background: linear-gradient(155deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.05) 46%, rgba(10,14,22,0.82) 100%); border: 1px solid rgba(255,255,255,0.18); display: flex; flex-direction: row; align-items: center; }',
-    '.fs-tv-nav-btn { height: 44px; background: transparent; color: #C6D0E0; border: 1px solid transparent; border-radius: 999px; padding: 0 22px; margin: 0 2px; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 17px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; white-space: nowrap; transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
-    '.fs-tv-nav-btn.is-active { background: rgba(255,255,255,0.16); border-color: rgba(255,255,255,0.22); color: #F4F7FC; }',
+    '.fs-tv-nav-links { position: relative; pointer-events: auto; height: 56px; padding: 5px; box-sizing: border-box; border-radius: 999px; background: linear-gradient(155deg, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0.05) 46%, rgba(10,14,22,0.82) 100%); border: 1px solid rgba(255,255,255,0.18); display: flex; flex-direction: row; align-items: center; }',
+    '.fs-tv-nav-pill { position: absolute; top: 5px; left: 0; width: 100px; height: 44px; border-radius: 999px; background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.28); transform-origin: 0 50%; transform: translate3d(5px, 0, 0) scaleX(1); transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease-out; pointer-events: none; z-index: 0; opacity: 1; }',
+    '.fs-tv-nav-btn { position: relative; z-index: 1; height: 44px; background: transparent; color: #C6D0E0; border: 1px solid transparent; border-radius: 999px; padding: 0 22px; margin: 0 2px; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 17px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; white-space: nowrap; transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease-out; }',
+    '.fs-tv-nav-btn.is-active { color: #F4F7FC; }',
     '.fs-tv-nav-live { pointer-events: auto; height: 48px; background: linear-gradient(155deg, rgba(255,255,255,0.13) 0%, rgba(255,255,255,0.04) 50%, rgba(10,14,22,0.78) 100%); color: #C6D0E0; border: 1px solid rgba(255,255,255,0.18); border-radius: 999px; padding: 0 20px; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 16px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; white-space: nowrap; transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
     '.fs-tv-ico { display: inline-flex; align-items: center; justify-content: center; margin-right: 9px; line-height: 0; }',
     '.fs-tv-btn-label { display: inline-block; }',
@@ -1487,7 +1497,7 @@ function injectStyles() {
     '.fs-tv-main { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden; width: 100%; height: 100%; }',
     '.fs-tv-view-pane { position: absolute; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden; display: none; opacity: 0; transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1); }',
     '.fs-tv-view-pane.is-visible { display: block; opacity: 1; }',
-    '.fs-tv-canvas { position: relative; width: 100%; transform: translate3d(0, 0, 0); transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1); }',
+    '.fs-tv-canvas { position: relative; width: 100%; transform: translate3d(0, 0, 0); transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1); }',
     '.fs-tv-view-pane.is-visible > .fs-tv-canvas { will-change: transform; }',
     /* Full-Bleed Cinematic Hero Stage */
     '.fs-tv-hero { position: relative; width: 100%; height: 516px; box-sizing: border-box; overflow: hidden; background: #0E131E; }',
@@ -1516,14 +1526,17 @@ function injectStyles() {
     '.fs-tv-shelf-title { font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 25px; font-weight: 700; letter-spacing: -0.015em; color: #F4F7FC; margin: 0; }',
     '.fs-tv-shelf-count { font-size: 14px; font-weight: 600; color: #9AA7BD; font-variant-numeric: tabular-nums; }',
     '.fs-tv-row-viewport { width: 100%; height: 396px; box-sizing: border-box; overflow: hidden; padding: 12px 0 0 72px; }',
-    '.fs-tv-track { display: flex; flex-direction: row; transform: translate3d(0, 0, 0); transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1); }',
+    '.fs-tv-shelf.is-offscreen, .fs-tv-grid-row.is-offscreen { visibility: hidden !important; }',
+    '.fs-tv-track { display: flex; flex-direction: row; transform: translate3d(0, 0, 0); transition: transform 340ms cubic-bezier(0.16, 1, 0.3, 1); }',
     '.fs-tv-track.is-active-track { will-change: transform; }',
-    /* Floating Liquid Glass Poster Cards (Separate static art clip + pre-mounted .fs-glass-ring!) */
-    '.fs-tv-card { position: relative; flex: 0 0 216px; width: 216px; height: 378px; margin-right: 26px; box-sizing: border-box; background: transparent; border: 0; cursor: pointer; text-align: left; padding: 0; color: #F4F7FC; outline: none; transform: translate3d(0, 0, 0) scale(1); transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1); }',
-    '.fs-tv-card-art { position: relative; width: 216px; height: 324px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(155deg, rgba(255,255,255,0.08) 0%, rgba(14,19,30,0.92) 100%); border: 1px solid rgba(255,255,255,0.14); overflow: hidden; }',
-    '.fs-glass-ring { position: absolute; top: -4px; right: -4px; bottom: -4px; left: -4px; border-radius: 20px; border: 3px solid rgba(244,247,252,0.95); opacity: 0; pointer-events: none; transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1); z-index: 5; }',
+    /* Solid opaque poster cards for Mali-G52 60fps (zero alpha-blended gradient quads on 80 unfocused cards!) */
+    '.fs-tv-card { position: relative; flex: 0 0 216px; width: 216px; height: 378px; margin-right: 26px; box-sizing: border-box; background: transparent; border: 0; cursor: pointer; text-align: left; padding: 0; color: #F4F7FC; outline: none; transform: translate3d(0, 0, 0) scale(1); transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1); }',
+    '.fs-tv-card-art { position: relative; width: 216px; height: 324px; box-sizing: border-box; border-radius: 16px; background: #101521; border: 1px solid #222B3D; overflow: hidden; }',
+    '.fs-glass-ring { position: absolute; top: -4px; right: -4px; bottom: -4px; left: -4px; border-radius: 20px; border: 3px solid rgba(244,247,252,0.96); opacity: 0; pointer-events: none; transition: opacity 220ms ease-out; z-index: 5; }',
     '.fs-tv-card-art .fs-glass-ring-wrap, .fs-tv-ep-art-outer { position: relative; }',
-    '.fs-tv-card-placeholder { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 18px; text-align: center; font-size: 18px; font-weight: 700; color: #9AA7BD; background: linear-gradient(155deg, #161E2E 0%, #0C1019 100%); box-sizing: border-box; }',
+    '.fs-tv-card-placeholder { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 18px; text-align: center; font-size: 18px; font-weight: 700; color: #9AA7BD; background: #101521; box-sizing: border-box; }',
+    '.fs-tv-skeleton-bar { background: #1A2233; border-radius: 12px; }',
+    '.fs-tv-skeleton-pulse { opacity: 0.72; }',
     '.fs-tv-card-art img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1); }',
     '.fs-tv-card-art img.is-loaded { opacity: 1; }',
     '.fs-tv-loadmore-art { width: 216px; height: 324px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(155deg, rgba(124,196,255,0.16) 0%, rgba(255,255,255,0.05) 45%, rgba(12,17,28,0.88) 100%); border: 1px solid rgba(124,196,255,0.34); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; color: #F4F7FC; }',
@@ -1546,8 +1559,8 @@ function injectStyles() {
     '.fs-tv-season-tab { flex: 0 0 auto; height: 44px; background: linear-gradient(155deg, rgba(255,255,255,0.12) 0%, rgba(14,19,30,0.85) 100%); color: #C6D0E0; border: 1px solid rgba(255,255,255,0.16); border-radius: 999px; padding: 0 24px; margin-right: 12px; font-size: 16px; font-weight: 600; cursor: pointer; white-space: nowrap; transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
     '.fs-tv-season-tab.is-active { background: linear-gradient(180deg, #FFFFFF 0%, #E7EEF8 100%); color: #06080D; border-color: rgba(255,255,255,0.9); }',
     '.fs-tv-ep-viewport { width: 100%; height: 296px; box-sizing: border-box; overflow: hidden; padding: 14px 0 0 72px; }',
-    '.fs-tv-ep-card { position: relative; flex: 0 0 344px; width: 344px; height: 274px; margin-right: 24px; box-sizing: border-box; background: transparent; border: 0; cursor: pointer; text-align: left; padding: 0; color: #F4F7FC; outline: none; transform: translate3d(0, 0, 0) scale(1); transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1); }',
-    '.fs-tv-ep-art { position: relative; width: 344px; height: 194px; box-sizing: border-box; border-radius: 16px; background: linear-gradient(155deg, rgba(255,255,255,0.08) 0%, rgba(14,19,30,0.92) 100%); border: 1px solid rgba(255,255,255,0.14); overflow: hidden; }',
+    '.fs-tv-ep-card { position: relative; flex: 0 0 344px; width: 344px; height: 274px; margin-right: 24px; box-sizing: border-box; background: transparent; border: 0; cursor: pointer; text-align: left; padding: 0; color: #F4F7FC; outline: none; transform: translate3d(0, 0, 0) scale(1); transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1); }',
+    '.fs-tv-ep-art { position: relative; width: 344px; height: 194px; box-sizing: border-box; border-radius: 16px; background: #101521; border: 1px solid #222B3D; overflow: hidden; }',
     '.fs-tv-ep-art img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1); }',
     '.fs-tv-ep-art img.is-loaded { opacity: 1; }',
     '.fs-tv-ep-body { padding: 12px 4px 4px 4px; }',
@@ -1591,8 +1604,8 @@ function injectStyles() {
     '.fs-tv-drawer-sec { font-size: 13px; font-weight: 700; color: #7CC4FF; margin: 18px 0 8px 4px; }',
     '.fs-tv-drawer-opt { display: block; width: 100%; text-align: left; border-radius: 12px; background: rgba(255,255,255,0.07); color: #C6D0E0; border: 1px solid rgba(255,255,255,0.10); padding: 11px 16px; margin-bottom: 6px; font-size: 16px; font-weight: 600; cursor: pointer; transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1); }',
     '.fs-tv-drawer-opt.is-active { background: rgba(124,196,255,0.18); border-color: rgba(124,196,255,0.55); color: #F4F7FC; }',
-    /* GPU-Composited Focus States (Cards elevate + opacity-reveal pre-mounted .fs-glass-ring!) */
-    '.fs-tv-card.' + FOCUS_CLASS + ', .fs-tv-ep-card.' + FOCUS_CLASS + ' { transform: translate3d(0, -6px, 0) scale(1.045) !important; z-index: 30 !important; outline: none !important; }',
+    /* GPU-Composited Focus States (Soft Apple-TV plush lift + opacity-revealed .fs-glass-ring!) */
+    '.fs-tv-card.' + FOCUS_CLASS + ', .fs-tv-ep-card.' + FOCUS_CLASS + ' { transform: translate3d(0, -8px, 0) scale(1.055) !important; z-index: 30 !important; outline: none !important; }',
     '.fs-tv-card.' + FOCUS_CLASS + ' .fs-glass-ring, .fs-tv-ep-card.' + FOCUS_CLASS + ' .fs-glass-ring { opacity: 1 !important; }',
     '.fs-tv-btn.' + FOCUS_CLASS + ', .fs-tv-osd-btn.' + FOCUS_CLASS + ', .fs-tv-season-tab.' + FOCUS_CLASS + ', .fs-tv-nav-live.' + FOCUS_CLASS + ' { transform: translate3d(0, -2px, 0) scale(1.04) !important; outline: 3px solid #7CC4FF !important; outline-offset: 3px !important; z-index: 35 !important; }',
     '.fs-tv-nav-btn.' + FOCUS_CLASS + ' { background: linear-gradient(180deg, #FFFFFF 0%, #E7EEF8 100%) !important; color: #06080D !important; border-color: #FFFFFF !important; outline: none !important; z-index: 35 !important; }',
@@ -1659,6 +1672,10 @@ function buildShell() {
 
   var links = el('nav', 'fs-tv-nav-links');
   links.setAttribute('aria-label', 'Primary');
+  var navPill = el('div', 'fs-tv-nav-pill');
+  navPill.id = 'fs-tv-nav-pill';
+  app.navPillEl = navPill;
+  links.appendChild(navPill);
   var navItems = [
     { id: 'home', label: 'Home', icon: null },
     { id: 'movies', label: 'Movies', icon: null },
@@ -1671,6 +1688,7 @@ function buildShell() {
     (function (item, idx) {
       var btn = makeButton('fs-tv-nav-btn', item.icon, item.label, function () {
         app.navIndex = idx;
+        moveNavPillToIndex(idx);
         navigateTo(item.id, true);
       });
       btn.setAttribute('data-view', item.id);
@@ -1699,8 +1717,7 @@ function buildShell() {
 
   root.appendChild(main);
   root.appendChild(nav);
-  /* Default boot starts HIDDEN in Live Site UI so #fs-app is NEVER blocked! */
-  root.classList.add('is-hidden');
+  /* 100% Cinema UI Lock: #fs-tv-root is VISIBLE from Frame 0! */
   document.body.appendChild(root);
 
   /* Permanent focus anchor button so Tizen 6.5 WebEngine always holds a real interactive focus target */
@@ -1713,9 +1730,9 @@ function buildShell() {
     document.body.appendChild(anchor);
   }
 
-  /* Non-blocking top-right Liquid Glass Live Pill (static text, zero 500ms repaints!) */
+  /* Non-blocking top-right Liquid Glass Live Pill (hidden in Cinema UI mode) */
   if (!getEl(LIVE_BAR_ID)) {
-    var bar = el('div', 'fs-tv-live-bar');
+    var bar = el('div', 'fs-tv-live-bar is-hidden');
     bar.id = LIVE_BAR_ID;
     var hbSpan = el('span', 'fs-tv-live-hb', 'FlyStream v' + USER_SCRIPT_VERSION);
     hbSpan.id = 'fs-tv-live-hb';
@@ -1728,8 +1745,10 @@ function buildShell() {
     document.body.appendChild(bar);
   }
 
-  document.body.classList.add('fs-tv-live-mode');
-  document.body.classList.add('fs-tv-native-nav');
+  document.body.classList.add('fs-tv-active');
+  document.body.classList.add('fs-tv-catalog-ready');
+  cacheNavPillMetrics();
+  moveNavPillToIndex(0);
   return root;
 }
 
@@ -1774,20 +1793,52 @@ function showViewPane(viewName) {
   }
 }
 
+function cacheNavPillMetrics() {
+  var metrics = [];
+  var count = Math.min(5, app.navNodes.length);
+  var valid = false;
+  for (var i = 0; i < count; i++) {
+    var btn = app.navNodes[i];
+    var x = btn.offsetLeft || 0;
+    var w = btn.offsetWidth || 0;
+    if (w > 0) valid = true;
+    metrics.push({ x: x, w: w });
+  }
+  app.navPillMetrics = valid ? metrics : null;
+  return app.navPillMetrics;
+}
+
+function moveNavPillToIndex(idx) {
+  var pill = app.navPillEl;
+  if (!pill) return;
+  if (idx < 0 || idx >= 5) {
+    pill.style.opacity = '0';
+    return;
+  }
+  var metrics = app.navPillMetrics || cacheNavPillMetrics();
+  if (!metrics || !metrics[idx] || !metrics[idx].w) return;
+  var m = metrics[idx];
+  var sx = Math.round((m.w / 100) * 1000) / 1000;
+  pill.style.opacity = '1';
+  pill.style.transform = 'translate3d(' + m.x + 'px, 0, 0) scaleX(' + sx + ')';
+}
+
 function updateNavActive() {
   for (var i = 0; i < app.navNodes.length; i++) {
     var btn = app.navNodes[i];
     if (btn.getAttribute('data-view') === app.view) {
       btn.classList.add('is-active');
       app.navIndex = i;
+      moveNavPillToIndex(i);
     } else {
       btn.classList.remove('is-active');
     }
   }
 }
 
-/* O(1) Focus Primitives (ZERO querySelectorAll, ZERO getBoundingClientRect!) */
+/* O(1) Focus Primitives (Zero synchronous el.focus() on rapid D-pad, zero getBoundingClientRect!) */
 function clearFocus() {
+  if (app.focusDeferTimer) { clearTimeout(app.focusDeferTimer); app.focusDeferTimer = null; }
   if (app.focused) {
     app.focused.classList.remove(FOCUS_CLASS);
     app.focused = null;
@@ -1795,29 +1846,35 @@ function clearFocus() {
 }
 
 function setFocusNode(node, nativeFocus) {
-  if (!node || !node.isConnected) return false;
-  if (app.focused && app.focused !== node) {
-    app.focused.classList.remove(FOCUS_CLASS);
+  if (!node) return false;
+  var prev = app.focused;
+  if (prev && prev !== node) {
+    prev.classList.remove(FOCUS_CLASS);
   }
   app.focused = node;
-  node.classList.add(FOCUS_CLASS);
-  /* Sync real DOM focus so Samsung Tizen 6.5 WebView hardware remote always has an active focus target! */
-  if (node.tagName === 'INPUT') {
-    if (nativeFocus) {
-      safeNativeFocus(node);
-    } else {
-      if (document.activeElement && document.activeElement === node) {
-        try { node.blur(); } catch (eB) {}
-      }
-      var rt = getEl(ROOT_ID);
-      if (rt) safeNativeFocus(rt);
-    }
-  } else {
-    if (document.activeElement && document.activeElement.tagName === 'INPUT' && document.activeElement !== node) {
-      try { document.activeElement.blur(); } catch (e2) {}
-    }
-    safeNativeFocus(node);
+  if (prev !== node) node.classList.add(FOCUS_CLASS);
+
+  if (app.focusDeferTimer) {
+    clearTimeout(app.focusDeferTimer);
+    app.focusDeferTimer = null;
   }
+
+  /* Only run synchronous focus for explicit INPUT activation; defer button focus after GPU glide starts! */
+  if (nativeFocus && node.tagName === 'INPUT') {
+    safeNativeFocus(node);
+    return true;
+  }
+  if (app.isInputFocused) {
+    try { if (document.activeElement && document.activeElement.tagName === 'INPUT') document.activeElement.blur(); } catch (eB) {}
+    app.isInputFocused = false;
+  }
+  app.focusDeferTimer = setTimeout(function () {
+    app.focusDeferTimer = null;
+    if (app.focused === node && node.tagName !== 'INPUT') {
+      safeNativeFocus(node);
+    }
+  }, 90);
+
   if (app.nativeMode) {
     try { node.scrollIntoView({ block: 'nearest' }); } catch (eS) {}
   }
@@ -1828,12 +1885,30 @@ function applyRailTrackTransform(rail, itemIdx) {
   if (!rail || !rail.trackEl || !rail.itemPitch) return;
   var totalW = (rail.nodes.length * rail.itemPitch) - (rail.gap || POSTER_GAP);
   var maxOff = Math.max(0, totalW - TRACK_VISIBLE_W);
-  var target = itemIdx <= 1 ? 0 : ((itemIdx - 1) * rail.itemPitch);
+  /* Soft Apple-TV glide starting right from card 0 -> 1! */
+  var target = itemIdx <= 0 ? 0 : ((itemIdx * rail.itemPitch) - 160);
   if (target > maxOff) target = maxOff;
   if (target < 0) target = 0;
   if (target !== rail.offsetPx) {
     rail.offsetPx = target;
     rail.trackEl.style.transform = 'translate3d(' + (-target) + 'px, 0, 0)';
+  }
+}
+
+function cullOffscreenRails(vs, scrollY) {
+  if (!vs || !vs.rails) return;
+  var minY = scrollY - 960;
+  var maxY = scrollY + CANVAS_H + 960;
+  var rails = vs.rails;
+  for (var i = 0; i < rails.length; i++) {
+    var r = rails[i];
+    if (!r || !r.sectionEl || (r.type !== 'shelf' && r.type !== 'grid-row')) continue;
+    var off = (r.topY + r.height) < minY || r.topY > maxY;
+    if (off !== !!r._offscreen) {
+      r._offscreen = off;
+      if (off) r.sectionEl.classList.add('is-offscreen');
+      else r.sectionEl.classList.remove('is-offscreen');
+    }
   }
 }
 
@@ -1853,6 +1928,7 @@ function applyViewVerticalTransform(vs) {
   if (targetY !== vs.scrollY) {
     vs.scrollY = targetY;
     vs.canvasEl.style.transform = 'translate3d(0, ' + (-targetY) + 'px, 0)';
+    cullOffscreenRails(vs, targetY);
   }
 }
 
@@ -1864,6 +1940,7 @@ function recomputeViewLayout(vs) {
     y += r.height;
   }
   vs.totalHeight = y;
+  cullOffscreenRails(vs, vs.scrollY || 0);
 }
 
 function setActiveTrack(trackEl) {
@@ -2080,14 +2157,35 @@ function makePosterCard(item, opts) {
 
   card.appendChild(artOuter);
   card.appendChild(body);
-  card.addEventListener('click', function () {
-    if (opts.continueEntry) {
-      startPlayback(item, opts.continueEntry.season, opts.continueEntry.episode, opts.continueEntry.position);
-    } else {
-      openDetail(item.mediaType, item.id, item);
-    }
-  });
+  if (!opts.delegated) {
+    card.addEventListener('click', function (ev) {
+      var now = Date.now();
+      if (card.__fsLastClickAt && (now - card.__fsLastClickAt) < 250) { stopEvt(ev); return; }
+      card.__fsLastClickAt = now;
+      if (opts.continueEntry) {
+        startPlayback(item, opts.continueEntry.season, opts.continueEntry.episode, opts.continueEntry.position);
+      } else {
+        openDetail(item.mediaType, item.id, item);
+      }
+    });
+  }
   return card;
+}
+
+function attachDelegatedCardClick(container, getHandler) {
+  var lastClickAt = 0;
+  container.addEventListener('click', function (ev) {
+    var t = ev.target;
+    while (t && t !== container && (!t.getAttribute || t.getAttribute('data-card-idx') === null)) {
+      t = t.parentNode;
+    }
+    if (!t || t === container) return;
+    var now = Date.now();
+    if (now - lastClickAt < 250) { stopEvt(ev); return; }
+    lastClickAt = now;
+    var idx = Number(t.getAttribute('data-card-idx'));
+    getHandler(idx, t);
+  });
 }
 
 function makeLoadMoreCard(remainingCount, onExpand) {
@@ -2157,7 +2255,8 @@ function buildShelfBlock(vs, shelfKey, title, items, opts) {
       rail.loadMoreNode = null;
     }
     for (var i = startIdx; i < endIdx; i++) {
-      var card = makePosterCard(rail.allItems[i], rail.isContinue ? { continueEntry: rail.allItems[i] } : null);
+      var card = makePosterCard(rail.allItems[i], rail.isContinue ? { continueEntry: rail.allItems[i], delegated: true } : { delegated: true });
+      card.setAttribute('data-card-idx', String(i));
       track.appendChild(card);
       rail.nodes.push(card);
     }
@@ -2175,6 +2274,14 @@ function buildShelfBlock(vs, shelfKey, title, items, opts) {
       rail.nodes.push(lm);
     }
   }
+
+  /* Single delegated click listener per shelf track (zero per-card closure allocation!) */
+  attachDelegatedCardClick(track, function (idx) {
+    var item = rail.allItems[idx];
+    if (!item) return;
+    if (rail.isContinue) startPlayback(item, item.season, item.episode, item.position);
+    else openDetail(item.mediaType, item.id, item);
+  });
 
   appendBatch(MAX_SHELF_CARDS);
   return rail;
@@ -2355,6 +2462,56 @@ function resetViewCanvas(vs) {
   vs.hasStatePanel = false;
 }
 
+function buildSkeletonHome(vs) {
+  var hero = el('section', 'fs-tv-hero fs-tv-skeleton-pulse');
+  hero.id = 'fs-tv-skeleton-hero';
+  hero.appendChild(el('div', 'fs-tv-hero-scrim'));
+  var hc = el('div', 'fs-tv-hero-content');
+  var t1 = el('div', 'fs-tv-skeleton-bar');
+  t1.style.cssText = 'width:180px;height:18px;margin-bottom:16px;';
+  var t2 = el('div', 'fs-tv-skeleton-bar');
+  t2.style.cssText = 'width:460px;height:62px;margin-bottom:18px;';
+  var t3 = el('div', 'fs-tv-skeleton-bar');
+  t3.style.cssText = 'width:540px;height:22px;margin-bottom:30px;';
+  hc.appendChild(t1); hc.appendChild(t2); hc.appendChild(t3);
+  var acts = el('div', 'fs-tv-actions');
+  var retryBtn = makeButton('fs-tv-btn fs-tv-btn-primary', 'refresh', 'Retry', function () {
+    loadHomeData(true);
+  });
+  acts.appendChild(retryBtn);
+  hc.appendChild(acts);
+  hero.appendChild(hc);
+  vs.canvasEl.appendChild(hero);
+  vs.rails.push({
+    id: 'skeleton-hero',
+    type: 'panel',
+    sectionEl: hero,
+    trackEl: null,
+    nodes: [retryBtn],
+    itemPitch: 0,
+    topY: 0,
+    height: HERO_H,
+    offsetPx: 0,
+    lastIndex: 0
+  });
+
+  var shelf = el('section', 'fs-tv-shelf fs-tv-skeleton-pulse');
+  var shHead = el('div', 'fs-tv-shelf-head');
+  shHead.appendChild(el('h2', 'fs-tv-shelf-title', 'Loading screening room'));
+  shelf.appendChild(shHead);
+  var vp = el('div', 'fs-tv-row-viewport');
+  var tr = el('div', 'fs-tv-track');
+  for (var si = 0; si < 7; si++) {
+    var sc = el('div', 'fs-tv-card');
+    sc.appendChild(el('div', 'fs-tv-card-art'));
+    tr.appendChild(sc);
+  }
+  vp.appendChild(tr);
+  shelf.appendChild(vp);
+  vs.canvasEl.appendChild(shelf);
+  vs.hasStatePanel = true;
+}
+
 function renderHomeFull() {
   var vs = app.views.home;
   if (!vs) return;
@@ -2366,10 +2523,14 @@ function renderHomeFull() {
 
   if (!heroItem) {
     app.homeHeroRefs = null;
-    var panelRail = buildStatePanelBlock(app.loadingState === 'error');
-    vs.canvasEl.appendChild(panelRail.sectionEl);
-    vs.rails.push(panelRail);
-    vs.hasStatePanel = true;
+    if (app.loadingState === 'error') {
+      var panelRail = buildStatePanelBlock(true);
+      vs.canvasEl.appendChild(panelRail.sectionEl);
+      vs.rails.push(panelRail);
+      vs.hasStatePanel = true;
+    } else {
+      buildSkeletonHome(vs);
+    }
     if (cont.length) {
       var cRailErr = buildShelfBlock(vs, 'continue', 'Continue Watching', cont, { isContinue: true });
       vs.canvasEl.appendChild(cRailErr.sectionEl);
@@ -2511,6 +2672,8 @@ function renderSearchView() {
   input.setAttribute('data-nav', '1');
   input.placeholder = 'Search films and series (press Mic on remote)...';
   input.value = app.searchQuery || '';
+  input.addEventListener('focus', function () { app.isInputFocused = true; });
+  input.addEventListener('blur', function () { app.isInputFocused = false; });
   input.addEventListener('input', function () {
     app.searchQuery = input.value;
     if (app.searchTimer) clearTimeout(app.searchTimer);
@@ -2572,10 +2735,15 @@ function populateSearchResults() {
     var rowEl = el('div', 'fs-tv-grid-row');
     var rowNodes = [];
     for (var j = i; j < Math.min(items.length, i + GRID_COLS); j++) {
-      var c = makePosterCard(items[j]);
+      var c = makePosterCard(items[j], { delegated: true });
+      c.setAttribute('data-card-idx', String(j));
       rowEl.appendChild(c);
       rowNodes.push(c);
     }
+    attachDelegatedCardClick(rowEl, function (idx) {
+      var it = items[idx];
+      if (it) openDetail(it.mediaType, it.id, it);
+    });
     wrap.appendChild(rowEl);
     vs.rails.push({
       id: 'search-row-' + Math.floor(i / GRID_COLS),
@@ -2693,52 +2861,60 @@ function buildEpisodeCardsIntoTrack(trackEl, item, episodes) {
   trackEl.style.transform = 'translate3d(0, 0, 0)';
   var nodes = [];
   for (var e = 0; e < episodes.length; e++) {
-    (function (ep) {
-      var card = el('button', 'fs-tv-ep-card');
-      card.type = 'button';
-      card.setAttribute('data-nav', '1');
-      card.setAttribute('data-ep-num', String(ep.episode_number));
-      var artOuter = el('div', 'fs-tv-ep-art-outer');
-      artOuter.style.position = 'relative';
-      artOuter.style.width = EP_CARD_W + 'px';
-      artOuter.style.height = '194px';
-      var art = el('div', 'fs-tv-ep-art');
-      art.appendChild(el('div', 'fs-tv-card-placeholder', 'E' + ep.episode_number));
-      /* Tizen 6.5 image budget: w300 for episode stills! */
-      var still = imgUrl(ep.still_path || item.backdropPath, 'w300');
-      if (still) {
-        var im = el('img');
-        im.alt = ep.name || '';
-        im.setAttribute('loading', 'lazy');
-        im.setAttribute('decoding', 'async');
-        im.addEventListener('load', function () { im.classList.add('is-loaded'); });
-        im.addEventListener('error', function () { if (im.parentNode) im.parentNode.removeChild(im); });
-        im.src = still;
-        if (im.complete && im.naturalWidth > 0) im.classList.add('is-loaded');
-        art.appendChild(im);
-      }
-      art.appendChild(el('div', 'fs-tv-badge', 'E' + ep.episode_number + (ep.runtime ? (' \u00B7 ' + ep.runtime + 'm') : '')));
-      var ece = getContinueEntry('tv', item.id, app.detailSeasonNum, ep.episode_number);
-      if (ece && ece.duration > 0) {
-        var pt = el('div', 'fs-tv-progress-track');
-        var pf = el('div', 'fs-tv-progress-fill');
-        pf.style.width = Math.max(4, Math.min(100, Math.round((ece.position / ece.duration) * 100))) + '%';
-        pt.appendChild(pf);
-        art.appendChild(pt);
-      }
-      artOuter.appendChild(art);
-      artOuter.appendChild(el('div', 'fs-glass-ring'));
-      var body = el('div', 'fs-tv-ep-body');
-      body.appendChild(el('div', 'fs-tv-ep-title', ep.name || ('Episode ' + ep.episode_number)));
-      body.appendChild(el('div', 'fs-tv-ep-desc', ep.overview || ''));
-      card.appendChild(artOuter);
-      card.appendChild(body);
-      card.addEventListener('click', function () {
-        startPlayback(item, app.detailSeasonNum, ep.episode_number, ece ? ece.position : 0);
-      });
-      trackEl.appendChild(card);
-      nodes.push(card);
-    })(episodes[e]);
+    var ep = episodes[e];
+    var card = el('button', 'fs-tv-ep-card');
+    card.type = 'button';
+    card.setAttribute('data-nav', '1');
+    card.setAttribute('data-card-idx', String(e));
+    card.setAttribute('data-ep-num', String(ep.episode_number));
+    var artOuter = el('div', 'fs-tv-ep-art-outer');
+    artOuter.style.position = 'relative';
+    artOuter.style.width = EP_CARD_W + 'px';
+    artOuter.style.height = '194px';
+    var art = el('div', 'fs-tv-ep-art');
+    art.appendChild(el('div', 'fs-tv-card-placeholder', 'E' + ep.episode_number));
+    /* Tizen 6.5 image budget: w300 for episode stills! */
+    var still = imgUrl(ep.still_path || item.backdropPath, 'w300');
+    if (still) {
+      (function (imgEl, srcUrl, altTxt) {
+        imgEl.alt = altTxt;
+        imgEl.setAttribute('loading', 'lazy');
+        imgEl.setAttribute('decoding', 'async');
+        imgEl.addEventListener('load', function () { imgEl.classList.add('is-loaded'); });
+        imgEl.addEventListener('error', function () { if (imgEl.parentNode) imgEl.parentNode.removeChild(imgEl); });
+        imgEl.src = srcUrl;
+        if (imgEl.complete && imgEl.naturalWidth > 0) imgEl.classList.add('is-loaded');
+        art.appendChild(imgEl);
+      })(el('img'), still, ep.name || '');
+    }
+    art.appendChild(el('div', 'fs-tv-badge', 'E' + ep.episode_number + (ep.runtime ? (' \u00B7 ' + ep.runtime + 'm') : '')));
+    var ece = getContinueEntry('tv', item.id, app.detailSeasonNum, ep.episode_number);
+    if (ece && ece.duration > 0) {
+      var pt = el('div', 'fs-tv-progress-track');
+      var pf = el('div', 'fs-tv-progress-fill');
+      pf.style.width = Math.max(4, Math.min(100, Math.round((ece.position / ece.duration) * 100))) + '%';
+      pt.appendChild(pf);
+      art.appendChild(pt);
+    }
+    artOuter.appendChild(art);
+    artOuter.appendChild(el('div', 'fs-glass-ring'));
+    var body = el('div', 'fs-tv-ep-body');
+    body.appendChild(el('div', 'fs-tv-ep-title', ep.name || ('Episode ' + ep.episode_number)));
+    body.appendChild(el('div', 'fs-tv-ep-desc', ep.overview || ''));
+    card.appendChild(artOuter);
+    card.appendChild(body);
+    trackEl.appendChild(card);
+    nodes.push(card);
+  }
+  if (!trackEl.__fsEpDelegated) {
+    trackEl.__fsEpDelegated = true;
+    attachDelegatedCardClick(trackEl, function (idx) {
+      var detItem = (app.detail && app.detail.item) ? app.detail.item : item;
+      var epObj = app.detailEpisodes && app.detailEpisodes[idx];
+      if (!epObj || !detItem) return;
+      var eCont = getContinueEntry('tv', detItem.id, app.detailSeasonNum, epObj.episode_number);
+      startPlayback(detItem, app.detailSeasonNum, epObj.episode_number, eCont ? eCont.position : 0);
+    });
   }
   return nodes;
 }
@@ -2881,12 +3057,15 @@ function armHardBootWatchdog() {
   clearHardBootWatchdog();
   app.hardBootWatchdog = setTimeout(function () {
     app.hardBootWatchdog = null;
-    if (app.cinemaReady) return;
-    app.loadingState = 'idle';
-    app.stage = 'Live Site active (waiting for session)';
+    if (app.cinemaReady || app.homeShelves.length) return;
+    app.loadingState = 'error';
+    app.stage = 'Session check required';
+    if (app.uiMode === 'cinema' && app.view === 'home') {
+      renderHomeFull();
+    }
     updateLoadingStatusText();
-    /* Never trap the user on a loading overlay — keep Live Site UI visible & interactive! */
-  }, 4000);
+    /* 100% Cinema UI Lock: NEVER drop to Browser UI automatically! */
+  }, 5000);
 }
 
 function upsertHomeShelfData(key, title, items) {
@@ -2902,6 +3081,10 @@ function upsertHomeShelfData(key, title, items) {
       found = true;
       break;
     }
+  }
+  if (app.heroItem && app.homeHeroRefs && String(app.heroItem.id) === String(items[0].id) && app.heroItem.overview !== items[0].overview) {
+    app.homeHeroRefs.itemId = '';
+    applyHomeHeroItem(items[0]);
   }
   if (!found) {
     app.homeShelves.push({ key: key, title: title, items: items });
@@ -2959,27 +3142,23 @@ function loadHomeData(isRetry) {
     app.cinemaReady = false;
     app.autoNativeTriggered = false;
     if (app.uiMode === 'cinema') renderHomeFull();
-    startLiveHeartbeat();
   }
 
-  /* Path 0 (Warm Boot <150ms): fresh 6-hour localStorage catalog cache -> instant Cinema UI! */
+  /* Path 0 (Stale-While-Revalidate): render even >6h/7d cache in <20ms on Frame 1, refresh silently! */
   var hydratedFromCache = false;
   if (!isRetry && !app.homeShelves.length) {
-    var cached = readCatalogCache(false);
+    var cached = readCatalogCache(true);
     if (cached) {
       hydratedFromCache = true;
       applyCachedCatalogToHome(cached, 'cache');
-      if (!app.userChoseLive && !app.player.active) {
-        switchUiMode('cinema', false);
-      }
     }
   }
 
-  /* Path 1 (No cache): stay visibly in Live Site UI (#fs-app never blocked!); only probe API quietly in background! */
+  /* Path 1 (Cold boot, no cache): stay 100% in Cinema UI with sleek Liquid Glass skeleton! */
   if (!app.homeShelves.length) {
     app.loadingState = 'loading';
     armHardBootWatchdog();
-    setBootStage('Live Site active — checking Cinema API in background...');
+    setBootStage('Loading screening room...');
     var ssrItems = extractSsrCatalog();
     if (ssrItems.length) {
       app.heroItem = ssrItems[0];
@@ -2988,7 +3167,8 @@ function loadHomeData(isRetry) {
       markInteractive('ssr');
       upsertHomeShelfData('ssr-featured', 'Featured Tonight', ssrItems);
       setBootStage('[3/3] Rendering shelves...');
-      if (!app.userChoseLive && !app.player.active) switchUiMode('cinema', false);
+    } else if (app.uiMode === 'cinema' && app.view === 'home') {
+      renderHomeFull();
     }
   }
 
@@ -3579,7 +3759,26 @@ function fetchSealedPlaybackSearch(params, tok) {
     return Promise.resolve(res);
   }
 
-  return pre.then(function () {
+  function waitForGuardSealIfLive() {
+    var host = String((window.location && window.location.hostname) || '').toLowerCase();
+    if (!/(?:^|\.)flystream\.net$/i.test(host) || typeof window.FlyGuardSeal === 'function') {
+      return Promise.resolve();
+    }
+    return new Promise(function (resolve) {
+      var waited = 0;
+      var t = setInterval(function () {
+        waited += 150;
+        if (typeof window.FlyGuardSeal === 'function' || waited >= 2500 || !app.player.active || app.player.sessionToken !== tok) {
+          clearInterval(t);
+          resolve();
+        }
+      }, 150);
+    });
+  }
+
+  return waitForGuardSealIfLive().then(function () {
+    return pre;
+  }).then(function () {
     if (!app.player.active || app.player.sessionToken !== tok) return { ok: false, status: 0, data: null, error: 'Cancelled' };
     return sealedPlaybackFetch(url, 25000);
   }).then(function (res) {
@@ -3869,6 +4068,10 @@ function setPlayerStatus(mode, title, detail) {
     p.statusNodes = [];
     box.classList.add('is-hidden');
     box.innerHTML = '';
+    if (p.active && !p.drawerOpen && !p.upNextVisible) {
+      if (p.osdVisible && p.osdNodes.length) setFocusNode(p.osdNodes[p.osdIndex] || p.osdNodes[0], false);
+      else clearFocus();
+    }
     return;
   }
   box.innerHTML = '';
@@ -3989,11 +4192,18 @@ function closePlayer(opts) {
   if (p.osdTimer) { clearTimeout(p.osdTimer); p.osdTimer = null; }
   var wasAdopted = p.adoptedMode;
   destroyPlayerEngine();
-  if (wasAdopted && window._reelPlayerInstance && typeof window._reelPlayerInstance.destroy === 'function') {
-    try { window._reelPlayerInstance.destroy(); } catch (eRp) {}
-    window._reelPlayerInstance = null;
+  if (wasAdopted) {
+    if (window._reelPlayerInstance && typeof window._reelPlayerInstance.destroy === 'function') {
+      try { window._reelPlayerInstance.destroy(); } catch (eRp) {}
+      window._reelPlayerInstance = null;
+    }
+    var pSlot = getEl('player-slot');
+    if (pSlot) pSlot.innerHTML = '';
   }
-  if (document.body) document.body.classList.remove('fs-tv-adopt-player');
+  if (document.body) {
+    document.body.classList.remove('fs-tv-adopt-player');
+    if (app.uiMode === 'cinema') document.body.classList.add('fs-tv-active');
+  }
   var wrap = getEl('fs-tv-player-wrap');
   if (wrap && wrap.parentNode) wrap.parentNode.removeChild(wrap);
   var dr = getEl('fs-tv-drawer');
@@ -4751,10 +4961,15 @@ function renderSettingsDrawer(preserveIndex) {
 }
 
 function togglePlayPause() {
-  var v = app.player.video;
+  var p = app.player;
+  var v = p.video;
   if (!v) return;
+  var now = Date.now();
+  if (now - (p.lastPlayToggleAt || 0) < 320) return;
+  p.lastPlayToggleAt = now;
+  var wantPlay = !!v.paused;
   showOsd(false);
-  if (v.paused) {
+  if (wantPlay) {
     var pr = v.play();
     if (pr && pr.catch) pr.catch(function () {});
     showToast('Play', 900);
@@ -4850,9 +5065,11 @@ function handleStandardDirection(dir) {
     cancelHeroSync();
     if (dir === 'left' && app.navIndex > 0) {
       app.navIndex -= 1;
+      moveNavPillToIndex(app.navIndex);
       setFocusNode(app.navNodes[app.navIndex], false);
     } else if (dir === 'right' && app.navIndex < app.navNodes.length - 1) {
       app.navIndex += 1;
+      moveNavPillToIndex(app.navIndex);
       setFocusNode(app.navNodes[app.navIndex], false);
     } else if (dir === 'down' && vs.rails.length) {
       var firstRail = vs.rails[0];
@@ -5032,6 +5249,15 @@ function showKeyHud(code, key, evType) {
   } catch (e) {}
 }
 
+function isInterceptedRemoteCode(code, key) {
+  return code === 37 || code === 38 || code === 39 || code === 40 ||
+    code === 13 || code === 32 || code === 10009 || code === 461 || code === 27 || code === 8 ||
+    code === 403 || code === 404 || code === 405 || code === 406 ||
+    code === 412 || code === 413 || code === 415 || code === 417 || code === 19 || code === 10252 ||
+    key === 'ArrowLeft' || key === 'ArrowRight' || key === 'ArrowUp' || key === 'ArrowDown' ||
+    key === 'Enter' || key === 'Select' || key === ' ' || key === 'XF86Back' || key === 'Escape';
+}
+
 function handleHardwareKeyEvent(e, evType) {
   try {
     if (!e || e.__fsHandled) return;
@@ -5039,27 +5265,28 @@ function handleHardwareKeyEvent(e, evType) {
     var code = e.keyCode || e.which || 0;
     var key = e.key || '';
     var now = Date.now();
-    showKeyHud(code, key, evType);
+    if (app.debugHudEnabled) showKeyHud(code, key, evType);
+    else { app.lastKeyCode = code; app.lastKeyType = evType; }
 
     if (evType === 'keydown') {
-      app.activeDownKeys = {};
+      if (e.repeat && (code === 13 || code === 32 || code === 10009 || code === 461 || code === 27 || code === 10252 || code === 415 || code === 19 || code === 413 || (code >= 403 && code <= 406))) {
+        stopEvt(e);
+        return;
+      }
       app.activeDownKeys[code] = now;
       processRemoteKey(e, code, key);
-      return;
-    }
-    if (evType === 'keypress') {
-      if (code !== 13 && key !== 'Enter' && key !== 'Select') return;
-      var downEnter = app.activeDownKeys[13] || 0;
-      if (downEnter && (now - downEnter) < 80) return;
-      app.activeDownKeys[13] = now;
-      processRemoteKey(e, 13, 'Enter');
       return;
     }
     if (evType === 'keyup') {
       var downAt = app.activeDownKeys[code] || 0;
       delete app.activeDownKeys[code];
-      /* If keydown already handled this press within dedupe window, skip keyup; if Tizen swallowed keydown, execute on keyup! */
-      if (downAt && (now - downAt) < 450) return;
+      /* 600ms keydown->keyup suppression: block native button click-on-keyup AND ReelPlayer keyup! */
+      if (downAt && (now - downAt) < 600) {
+        if (!app.isInputFocused && isInterceptedRemoteCode(code, key)) {
+          stopEvt(e);
+        }
+        return;
+      }
       processRemoteKey(e, code, key);
     }
   } catch (errKey) {
@@ -5083,13 +5310,13 @@ function processRemoteKey(e, code, key) {
   }
 
   if (code === 404 || key === 'ColorF1Green') {
-    e.preventDefault(); e.stopPropagation();
+    stopEvt(e);
     switchUiMode(app.uiMode === 'cinema' ? 'live' : 'cinema', true);
     return;
   }
 
   if (code === 405 || key === 'ColorF2Yellow') {
-    e.preventDefault(); e.stopPropagation();
+    stopEvt(e);
     app.debugHudEnabled = !app.debugHudEnabled;
     var oldHud = getEl(KEY_HUD_ID);
     if (!app.debugHudEnabled && oldHud) oldHud.classList.remove('is-visible');
@@ -5098,20 +5325,27 @@ function processRemoteKey(e, code, key) {
   }
 
   if ((code === 403 || key === 'ColorF0Red') && !app.player.active && app.uiMode === 'cinema') {
-    e.preventDefault(); e.stopPropagation();
+    stopEvt(e);
     navigateTo('search', false);
     return;
   }
-  if (code === 10252 || key === 'MediaPlayPause') { e.preventDefault(); e.stopPropagation(); togglePlayPause(); return; }
-  if (code === 415 || key === 'MediaPlay') { e.preventDefault(); e.stopPropagation(); if (app.player.video) { var p = app.player.video.play(); if (p && p.catch) p.catch(function(){}); showToast('Play', 900); } return; }
-  if (code === 19 || key === 'MediaPause') { e.preventDefault(); e.stopPropagation(); if (app.player.video) { app.player.video.pause(); showToast('Paused', 900); } return; }
-  if (code === 417 || key === 'MediaFastForward') { e.preventDefault(); e.stopPropagation(); seekBy(10); return; }
-  if (code === 412 || key === 'MediaRewind') { e.preventDefault(); e.stopPropagation(); seekBy(-10); return; }
-  if (code === 413 || key === 'MediaStop') { e.preventDefault(); e.stopPropagation(); if (app.player.active) closePlayer(); return; }
+  if (code === 10252 || key === 'MediaPlayPause') { stopEvt(e); togglePlayPause(); return; }
+  if (code === 415 || key === 'MediaPlay') { stopEvt(e); if (app.player.video) { var p = app.player.video.play(); if (p && p.catch) p.catch(function(){}); showToast('Play', 900); } return; }
+  if (code === 19 || key === 'MediaPause') { stopEvt(e); if (app.player.video) { app.player.video.pause(); showToast('Paused', 900); } return; }
+  if (code === 417 || key === 'MediaFastForward') { stopEvt(e); seekBy(10); return; }
+  if (code === 412 || key === 'MediaRewind') { stopEvt(e); seekBy(-10); return; }
+  if (code === 413 || key === 'MediaStop') { stopEvt(e); if (app.player.active) closePlayer(); return; }
 
-  var typing = document.activeElement && document.activeElement.tagName === 'INPUT';
+  var typing = app.isInputFocused;
+  if (code === 32 || key === ' ') {
+    if (!typing && app.player.active) {
+      stopEvt(e);
+      togglePlayPause();
+    }
+    return;
+  }
   if (code === 10009 || code === 461 || key === 'XF86Back' || key === 'Escape' || code === 27 || ((code === 8 || key === 'Backspace') && !typing)) {
-    e.preventDefault(); e.stopPropagation();
+    stopEvt(e);
     handleBack();
     return;
   }
@@ -5149,7 +5383,7 @@ function processRemoteKey(e, code, key) {
   var isEnter = (code === 13 || key === 'Enter' || key === 'Select');
   if (!dir && !isEnter) return;
 
-  e.preventDefault(); e.stopPropagation();
+  stopEvt(e);
 
   /* Key-repeat throttle: 75ms on UI navigation; allow rapid multi-tap seeking when OSD is hidden! */
   var isQuickSeek = app.player.active && !app.player.drawerOpen && !app.player.errorActive && !app.player.upNextVisible && !app.player.osdVisible && (dir === 'left' || dir === 'right');
@@ -5257,19 +5491,13 @@ function handleVisibilityChange() {
 }
 
 function bindRemoteListeners() {
-  var targets = [window, document, document.documentElement];
-  var types = ['keydown', 'keyup', 'keypress'];
-  for (var ti = 0; ti < targets.length; ti++) {
-    var tgt = targets[ti];
-    if (!tgt || typeof tgt.addEventListener !== 'function') continue;
-    for (var ei = 0; ei < types.length; ei++) {
-      (function (evType) {
-        tgt.addEventListener(evType, function (ev) {
-          handleHardwareKeyEvent(ev, evType);
-        }, true);
-      })(types[ei]);
-    }
-  }
+  /* Single-target window capture listener: keydown + keyup ONLY (no duplicate targets, no keypress!) */
+  window.addEventListener('keydown', function (ev) {
+    handleHardwareKeyEvent(ev, 'keydown');
+  }, true);
+  window.addEventListener('keyup', function (ev) {
+    handleHardwareKeyEvent(ev, 'keyup');
+  }, true);
 }
 
 function boot() {
@@ -5278,11 +5506,10 @@ function boot() {
   loadSubPrefs();
   checkServiceWorkerState();
 
-  /* Frame-0 remote control registration & multi-target capture BEFORE any network call */
+  /* Frame-0 remote control registration & single window capture BEFORE any network call */
   registerTizenKeys();
   bindRemoteListeners();
   document.addEventListener('visibilitychange', handleVisibilityChange);
-  /* Zero re-entrant focus/blur ping-pong listeners! */
 
   installPopupShield();
   injectStyles();
@@ -5290,25 +5517,28 @@ function boot() {
   updateNavActive();
   showViewPane('home');
 
-  /* Start in Live Site UI with immediate D-pad focus & permanent focus anchor */
-  startLiveHeartbeat();
+  /* 100% Cinema UI Lock: render stale cache or skeleton immediately on Frame 0 */
   startFocusAnchorHeartbeat();
   startBootstrapPoller();
-  focusCurrentView();
   app.sweepTimer = setInterval(sweepClickjackOverlays, 6000);
   loadHomeData(false);
 }
 
 function waitForReady() {
+  if (app.booted) return;
   if (isBotChallenge()) {
-    setTimeout(waitForReady, 300);
+    setTimeout(waitForReady, 200);
     return;
   }
   boot();
 }
 
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', waitForReady, { once: true });
+}
+
 window.__FLYSTREAM_TV__ = {
-  version: '5.0.0',
+  version: '6.0.0',
   isChallenge: isBotChallenge,
   getState: function () {
     var vs = app.views[app.view];
@@ -5324,8 +5554,6 @@ window.__FLYSTREAM_TV__ = {
       nativeTargetPath: app.nativeTargetPath,
       autoNativeTriggered: app.autoNativeTriggered,
       interceptedCount: app.interceptedCount,
-      liveHeartbeatTicks: app.liveHeartbeatTicks,
-      heartbeatTicks: app.liveHeartbeatTicks,
       hasFocusAnchor: !!getEl(FOCUS_ANCHOR_ID),
       swState: app.swState,
       mutationObservers: 0,
